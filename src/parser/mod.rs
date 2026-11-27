@@ -973,6 +973,7 @@ impl<'p, 's> Parser<'p, 's> {
             // parse anything. The exception is a first argument that is a string literal: solvers
             // use it to say why the step is a hole (e.g. `"TRUST_THEORY_REWRITE"`), and a lone
             // token cannot fail to parse, so it is kept as the only argument of the step
+            // TODO: parse hole args by default, following the spec
             if rule == "hole" && !self.config.parse_hole_args {
                 let marker = match &self.current_token {
                     Token::String(marker) => Some(self.pool.add(Term::new_string(marker.clone()))),
@@ -989,6 +990,8 @@ impl<'p, 's> Parser<'p, 's> {
 
         // For some rules (notably the `subproof` rule), there is also a `:discharge` attribute that
         // takes a series of command ids, in addition to the regular premises
+        // TODO: Don't parse the :discharge attribute, as it was never part of the spec. Instead
+        // look at the subproof `assume`s and the clause terms directly.
         let discharge = if self.is_keyword("discharge") {
             self.next_token()?;
             self.expect_token(Token::OpenParen)?;
