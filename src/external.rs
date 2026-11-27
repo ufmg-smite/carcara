@@ -629,7 +629,7 @@ pub fn insert_solver_proof(
     premises.push(false_step);
 
     Rc::new(ProofNode::Step(StepNode {
-        id: ids.next_id(),
+        id: root_id.to_owned(),
         depth,
         clause: conclusion.to_vec(),
         rule: "resolution".to_owned(),
