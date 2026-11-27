@@ -38,7 +38,7 @@ Carcara does not check steps that use the `lia_generic` rule. This is an extreme
 rule from the Alethe format, and is in general NP-hard to check. If you need to validate proofs
 that contain this rule, you can use Carcara's proof elaboration to call an external tool that can
 elaborate these steps into a series of easier-to-check steps. For more details, see [the proof
-elaboration chapter](elaboration.md).
+elaboration chapter](elaboration/hole.md).
 
 ## Parallel checking
 Using the `--num-threads`/`-u` option, you can control how many concurrent threads Carcara will use

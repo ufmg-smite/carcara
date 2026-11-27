@@ -6,7 +6,7 @@
   - [Using external checking tools](./checking/external.md)
 - [Proof elaboration](./elaboration.md)
   - [Polyequality elaboration](./elaboration/polyeq.md)
-  - [Hole elaboration]()
+  - [Hole elaboration](./elaboration/hole.md)
   - ["Local" elaboration](./elaboration/local.md)
   - [Resolution uncrowding](./elaboration/uncrowding.md)
   - [Reordering elimination](./elaboration/reordering.md)
