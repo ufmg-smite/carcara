@@ -14,4 +14,5 @@
   - [Proof parsing/printing](./etc/parse.md)
   - [Proof slicing](./etc/slice.md)
   - [Term diff](./etc/diff.md)
+  - [Non-standard extensions](./etc/extensions.md)
 - [Contributing](./contributing.md)

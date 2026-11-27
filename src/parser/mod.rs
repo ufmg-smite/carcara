@@ -970,6 +970,7 @@ impl<'p, 's> Parser<'p, 's> {
             // If the rule is `hole` and `--parse-hole-args` is not enabled, we want to allow any
             // invalid arguments, so we read the rest of the `:args` attribute without trying to
             // parse anything
+            // TODO: parse hole args by default, following the spec
             if rule == "hole" && !self.config.parse_hole_args {
                 self.ignore_until_close_parens()?;
                 Vec::new()
@@ -982,6 +983,8 @@ impl<'p, 's> Parser<'p, 's> {
 
         // For some rules (notably the `subproof` rule), there is also a `:discharge` attribute that
         // takes a series of command ids, in addition to the regular premises
+        // TODO: Don't parse the :discharge attribute, as it was never part of the spec. Instead
+        // look at the subproof `assume`s and the clause terms directly.
         let discharge = if self.is_keyword("discharge") {
             self.next_token()?;
             self.expect_token(Token::OpenParen)?;

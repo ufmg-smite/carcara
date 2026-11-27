@@ -1,5 +1,9 @@
 //! This module contains rules that are not yet in the specification for the Alethe format.
 
+// TODO: 10 of these rules are now in the spec, and should be moved (`reordering`, `shuffle`,
+// `symm`, `not_symm`, `eq_symmetric`, `weakening`, `and_intro`, `bind_let`, `la_mult_pos`,
+// `la_mult_neg`)
+
 use super::{
     CheckerError, EqualityError, RuleArgs, RuleResult, assert_clause_len, assert_eq,
     assert_num_premises, get_premise_term,
