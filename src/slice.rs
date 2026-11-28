@@ -508,7 +508,7 @@ mod tests {
 
     #[test]
     fn test_slice() {
-        let parser_config = parser::Config::new().parse_hole_args(true);
+        let parser_config = parser::Config::new();
         let (_, proof, _, mut pool) = parse(
             crate::Input {
                 problem: PROBLEM_STRING.into(),

@@ -221,8 +221,7 @@ fn run_rare_file_test(
         parser::Config::new()
             .apply_function_defs(true)
             .expand_lets(true)
-            .allow_int_real_subtyping(true)
-            .parse_hole_args(true),
+            .allow_int_real_subtyping(true),
     )
     .unwrap_or_else(|e| panic!("parser error during test \"{}\": {}", test_name, e));
 

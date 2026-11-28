@@ -100,10 +100,9 @@ pub struct Config {
     /// - Anchor arguments using the old syntax (i.e., `(:= <symbol> <term>)`) are not allowed
     strict: bool,
 
-    /// If `true`, the parser will parse arguments to the `hole` rule, expecting them to be valid
-    /// terms. If `false`, the arguments are skipped without being parsed, except for a first
-    /// argument that is a string literal, which is kept as the only argument of the step.
-    parse_hole_args: bool,
+    /// If `true`, the parser will not try to parse the arguments to the `hole` rule, and therefore
+    /// will not require that they are valid terms.
+    ignore_hole_args: bool,
 
     /// If `true`, allow indexed operators (usually used like so: `((_ <op> <op_args>...)
     /// <args>...)`) to be used in "higher-order" fashion, that is, by omitting the `_` construction
@@ -136,7 +135,7 @@ impl Config {
             expand_lets: false,
             allow_int_real_subtyping: false,
             strict: false,
-            parse_hole_args: false,
+            ignore_hole_args: false,
             allow_higher_order_indexed_ops: false,
             implicit_at_sort_alias: false,
             allow_legacy_tester_syntax: false,
@@ -968,13 +967,12 @@ impl<'p, 's> Parser<'p, 's> {
             self.next_token()?;
             self.expect_token(Token::OpenParen)?;
 
-            // If the rule is `hole` and `--parse-hole-args` is not enabled, we want to allow any
+            // If the rule is `hole` and `--ignore-hole-args` is enabled, we want to allow any
             // invalid arguments, so we read the rest of the `:args` attribute without trying to
             // parse anything. The exception is a first argument that is a string literal: solvers
             // use it to say why the step is a hole (e.g. `"TRUST_THEORY_REWRITE"`), and a lone
             // token cannot fail to parse, so it is kept as the only argument of the step
-            // TODO: parse hole args by default, following the spec
-            if rule == "hole" && !self.config.parse_hole_args {
+            if rule == "hole" && self.config.ignore_hole_args {
                 let marker = match &self.current_token {
                     Token::String(marker) => Some(self.pool.add(Term::new_string(marker.clone()))),
                     _ => None,
