@@ -289,10 +289,12 @@ pub fn get_rule(rule_name: &str, elaborated: bool, prefer_rup: bool) -> Option<R
         "bitblast_add" => bitvectors::add,
         "bitblast_mult" => bitvectors::mult,
         "bitblast_neg" => bitvectors::neg,
-        "bitblast_equal" => bitvectors::equality,
+        // `bitblast_equal` and `bitblast_sign_extend` are older names for `bitblast_eq` and
+        // `bitblast_sext`, which we still accept for backwards compatibility
+        "bitblast_eq" | "bitblast_equal" => bitvectors::equality,
         "bitblast_extract" => bitvectors::extract,
         "bitblast_concat" => bitvectors::concat,
-        "bitblast_sign_extend" => bitvectors::sign_extend,
+        "bitblast_sext" | "bitblast_sign_extend" => bitvectors::sign_extend,
         "bitblast_shl" => bitvectors::shl,
         "bitblast_lshr" => bitvectors::lshr,
         "bitblast_ashr" => bitvectors::ashr,
