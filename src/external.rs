@@ -165,7 +165,8 @@ pub fn parse_and_check_solver_proof(
 ) -> CarcaraResult<(Vec<ProofCommand>, Status)> {
     let config = parser::Config::new()
         .expand_lets(true)
-        .allow_int_real_subtyping(true);
+        .allow_int_real_subtyping(true)
+        .ignore_hole_args(true);
 
     let input = crate::Input {
         problem: parser::Source::new(Path::new("<problem sent to external tool>"), problem),

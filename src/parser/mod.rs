@@ -100,9 +100,9 @@ pub struct Config {
     /// - Anchor arguments using the old syntax (i.e., `(:= <symbol> <term>)`) are not allowed
     strict: bool,
 
-    /// If `true`, the parser will parse arguments to the `hole` rule, expecting them to be valid
-    /// terms.
-    parse_hole_args: bool,
+    /// If `true`, the parser will not try to parse the arguments to the `hole` rule, and therefore
+    /// will not require that they are valid terms.
+    ignore_hole_args: bool,
 
     /// If `true`, allow indexed operators (usually used like so: `((_ <op> <op_args>...)
     /// <args>...)`) to be used in "higher-order" fashion, that is, by omitting the `_` construction
@@ -135,7 +135,7 @@ impl Config {
             expand_lets: false,
             allow_int_real_subtyping: false,
             strict: false,
-            parse_hole_args: false,
+            ignore_hole_args: false,
             allow_higher_order_indexed_ops: false,
             implicit_at_sort_alias: false,
             allow_legacy_tester_syntax: false,
@@ -967,11 +967,10 @@ impl<'p, 's> Parser<'p, 's> {
             self.next_token()?;
             self.expect_token(Token::OpenParen)?;
 
-            // If the rule is `hole` and `--parse-hole-args` is not enabled, we want to allow any
+            // If the rule is `hole` and `--ignore-hole-args` is enabled, we want to allow any
             // invalid arguments, so we read the rest of the `:args` attribute without trying to
             // parse anything
-            // TODO: parse hole args by default, following the spec
-            if rule == "hole" && !self.config.parse_hole_args {
+            if rule == "hole" && self.config.ignore_hole_args {
                 self.ignore_until_close_parens()?;
                 Vec::new()
             } else {

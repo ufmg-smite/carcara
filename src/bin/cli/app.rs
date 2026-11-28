@@ -160,10 +160,14 @@ pub struct ParsingOptions {
     #[clap(short, long = "strict-parsing", verbatim_doc_comment)]
     pub strict: bool,
 
-    /// If this flag is present, Carcara will parse arguments to the `hole` rule, expecting them to
-    /// be valid terms.
+    /// Don't parse the arguments to the `hole` rule, and accept anything in their place.
     #[clap(long)]
-    pub parse_hole_args: bool,
+    pub ignore_hole_args: bool,
+
+    // Arguments to the `hole` rule are now parsed by default, so this flag does nothing. We still
+    // accept it so existing command lines keep working
+    #[clap(long, hide = true)]
+    parse_hole_args: bool,
 
     /// Enables parsing of the old (SMT-LIB versions < 2.6) syntax for datatype testers, namely
     /// `is-cons` instead of `(_ is cons)`.
@@ -479,7 +483,7 @@ impl IntoConfig for ParsingOptions {
             .expand_lets(self.expand_let_bindings)
             .allow_int_real_subtyping(self.allow_int_real_subtyping)
             .strict(self.strict)
-            .parse_hole_args(self.parse_hole_args)
+            .ignore_hole_args(self.ignore_hole_args)
             .allow_higher_order_indexed_ops(self.allow_higher_order_indexed_ops)
             .implicit_at_sort_alias(false)
             .allow_legacy_tester_syntax(self.allow_legacy_tester_syntax)
