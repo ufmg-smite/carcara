@@ -1,4 +1,6 @@
-use super::{RuleArgs, RuleResult, assert_clause_len, assert_eq, assert_num_args};
+use super::{
+    RuleArgs, RuleResult, assert_clause_len, assert_eq, assert_num_args, assert_operation_len,
+};
 use crate::{
     ast::{pool::Pool, *},
     checker::error::{CheckerError, err, rassert},
@@ -491,6 +493,71 @@ pub fn la_tautology(RuleArgs { conclusion, .. }: RuleArgs) -> RuleResult {
         );
         Ok(())
     }
+}
+
+pub fn la_mult_pos(args: RuleArgs) -> RuleResult {
+    la_mult_generic(args.conclusion, true)
+}
+
+pub fn la_mult_neg(args: RuleArgs) -> RuleResult {
+    la_mult_generic(args.conclusion, false)
+}
+
+fn la_mult_generic(conclusion: &[Rc<Term>], is_pos: bool) -> RuleResult {
+    fn match_comparison_term(
+        op: Operator,
+        term: &Rc<Term>,
+    ) -> Result<(&Rc<Term>, &Rc<Term>), CheckerError> {
+        match op {
+            Operator::Equals => match_term_err!((= a b) = term),
+            Operator::LessThan => match_term_err!((< a b) = term),
+            Operator::GreaterThan => match_term_err!((> a b) = term),
+            Operator::LessEq => match_term_err!((<= a b) = term),
+            Operator::GreaterEq => match_term_err!((>= a b) = term),
+            _ => Err(CheckerError::InvalidComparisonOperator(op)),
+        }
+    }
+
+    assert_clause_len(conclusion, 1)?;
+    let (m_comparison, original, scaled) =
+        match_term_err!((=> (and m_comparison original) scaled) = &conclusion[0])?;
+    let (m, zero) = if is_pos {
+        match_term_err!((> m zero) = m_comparison)
+    } else {
+        match_term_err!((< m zero) = m_comparison)
+    }?;
+    rassert!(
+        zero.as_number_err()? == 0,
+        CheckerError::ExpectedNumber(Rational::new(), zero.clone())
+    );
+
+    let (op, args) = original.as_op_err()?;
+    assert_operation_len(op, args, 2)?;
+    let (l, r) = (&args[0], &args[1]);
+
+    let op = if is_pos {
+        op
+    } else {
+        match op {
+            Operator::Equals => Operator::Equals,
+            Operator::LessThan => Operator::GreaterThan,
+            Operator::GreaterThan => Operator::LessThan,
+            Operator::LessEq => Operator::GreaterEq,
+            Operator::GreaterEq => Operator::LessEq,
+            _ => return Err(CheckerError::InvalidComparisonOperator(op)),
+        }
+    };
+
+    let (ml, mr) = match_comparison_term(op, scaled)?;
+    let ((m_1, l_1), (m_2, r_2)) = (
+        match_term_err!((* m l) = ml)?,
+        match_term_err!((* m r) = mr)?,
+    );
+    assert_eq(m, m_1)?;
+    assert_eq(m, m_2)?;
+
+    assert_eq(l, l_1)?;
+    assert_eq(r, r_2)
 }
 
 /// A wrapper struct that implements `fmt::Display` for linear combinations.

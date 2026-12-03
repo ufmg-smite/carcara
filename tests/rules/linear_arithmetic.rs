@@ -156,3 +156,53 @@ fn la_tautology() {
         }
     }
 }
+
+#[test]
+fn la_mult_pos() {
+    test_cases! {
+        definitions = "
+            (declare-fun a () Int)
+            (declare-fun b () Int)
+            (declare-fun x () Real)
+            (declare-fun y () Real)
+            (declare-fun p () Bool)
+            (declare-fun q () Bool)
+        ",
+        "Simple working examples" {
+            "(step t1 (cl (=> (and (> 2 0) (> a b)) (> (* 2 a) (* 2 b))))
+                :rule la_mult_pos)": true,
+            "(step t1 (cl (=>
+                (and (> (/ 10.0 13.0) 0.0) (= x y))
+                (= (* (/ 10.0 13.0) x) (* (/ 10.0 13.0) y)))
+            ) :rule la_mult_pos)": true,
+        }
+        "Not a comparison" {
+            "(step t1 (cl (=> (and (> 2 0) (or p q)) (or p q))) :rule la_mult_pos)": false,
+        }
+    }
+}
+
+#[test]
+fn la_mult_neg() {
+    test_cases! {
+        definitions = "
+            (declare-fun a () Int)
+            (declare-fun b () Int)
+            (declare-fun x () Real)
+            (declare-fun y () Real)
+            (declare-fun p () Bool)
+            (declare-fun q () Bool)
+        ",
+        "Not a comparison" {
+            "(step t1 (cl (=> (and (< (- 2) 0) (or p q)) (or p q))) :rule la_mult_neg)": false,
+        }
+        "Simple working examples" {
+            "(step t1 (cl (=> (and (< (- 2) 0) (>= a b)) (<= (* (- 2) a) (* (- 2) b))))
+                :rule la_mult_neg)": true,
+            "(step t1 (cl (=>
+                (and (< (/ (- 1.0) 13.0) 0.0) (= x y))
+                (= (* (/ (- 1.0) 13.0) x) (* (/ (- 1.0) 13.0) y)))
+            ) :rule la_mult_neg)": true,
+        }
+    }
+}

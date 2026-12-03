@@ -5,7 +5,7 @@ use super::{
 use crate::{
     ast::{Rc, Term, match_term, pool::Pool},
     resolution::{ClauseCollection, Literal, ResolutionError, greedy_resolution, literal_to_term},
-    utils::MultiSet,
+    utils::{MultiSet, MultiSetDifference},
 };
 use indexmap::IndexSet;
 use std::collections::{HashMap, VecDeque, hash_map::Entry};
@@ -277,6 +277,31 @@ pub fn contraction(RuleArgs { conclusion, premises, .. }: RuleArgs) -> RuleResul
         if premise_set.get(&t) < count {
             return Err(CheckerError::ExtraTermInClause(t.clone()));
         }
+    }
+    Ok(())
+}
+
+pub fn reordering(RuleArgs { conclusion, premises, .. }: RuleArgs) -> RuleResult {
+    assert_num_premises(premises, 1)?;
+
+    let premise = premises[0].clause;
+    assert_clause_len(conclusion, premise.len())?;
+
+    let premise_set: MultiSet<_> = premise.iter().collect();
+    let conclusion_set: MultiSet<_> = conclusion.iter().collect();
+    match conclusion_set.symmetric_difference(&premise_set) {
+        MultiSetDifference::None => Ok(()),
+        MultiSetDifference::Missing(t) => Err(CheckerError::MissingTermInClause((*t).clone())),
+        MultiSetDifference::Extra(t) => Err(CheckerError::ExtraTermInClause((*t).clone())),
+    }
+}
+
+pub fn weakening(RuleArgs { conclusion, premises, .. }: RuleArgs) -> RuleResult {
+    assert_num_premises(premises, 1)?;
+    let premise = premises[0].clause;
+    assert_clause_len(conclusion, premise.len()..)?;
+    for (t, u) in premise.iter().zip(conclusion) {
+        assert_eq(t, u)?;
     }
     Ok(())
 }

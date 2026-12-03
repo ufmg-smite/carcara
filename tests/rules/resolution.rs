@@ -313,6 +313,53 @@ fn contraction() {
 }
 
 #[test]
+fn reordering() {
+    test_cases! {
+        definitions = "
+            (declare-fun p () Bool)
+            (declare-fun q () Bool)
+            (declare-fun r () Bool)
+            (declare-fun s () Bool)
+        ",
+        "Simple working examples" {
+            "(step t1 (cl p q r s) :rule hole)
+            (step t2 (cl r q p s) :rule reordering :premises (t1))": true,
+
+            "(step t1 (cl p q q p r s) :rule hole)
+            (step t2 (cl r q p p s q) :rule reordering :premises (t1))": true,
+
+            "(step t1 (cl) :rule hole)
+            (step t2 (cl) :rule reordering :premises (t1))": true,
+        }
+    }
+}
+
+#[test]
+fn weakening() {
+    test_cases! {
+        definitions = "
+            (declare-fun a () Bool)
+            (declare-fun b () Bool)
+            (declare-fun c () Bool)
+        ",
+        "Simple working examples" {
+            "(step t1 (cl a b) :rule hole)
+            (step t2 (cl a b c) :rule weakening :premises (t1))": true,
+
+            "(step t1 (cl) :rule hole)
+            (step t2 (cl a b) :rule weakening :premises (t1))": true,
+        }
+        "Failing examples" {
+            "(step t1 (cl a b) :rule hole)
+            (step t2 (cl a c b) :rule weakening :premises (t1))": false,
+
+            "(step t1 (cl a b c) :rule hole)
+            (step t2 (cl a b) :rule weakening :premises (t1))": false,
+        }
+    }
+}
+
+#[test]
 fn resolution_with_args() {
     test_cases! {
         definitions = "
