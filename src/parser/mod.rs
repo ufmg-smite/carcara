@@ -980,18 +980,6 @@ impl<'p, 's> Parser<'p, 's> {
             Vec::new()
         };
 
-        // For some rules (notably the `subproof` rule), there is also a `:discharge` attribute that
-        // takes a series of command ids, in addition to the regular premises
-        // TODO: Don't parse the :discharge attribute, as it was never part of the spec. Instead
-        // look at the subproof `assume`s and the clause terms directly.
-        let discharge = if self.is_keyword("discharge") {
-            self.next_token()?;
-            self.expect_token(Token::OpenParen)?;
-            self.parse_sequence(|p| p.parse_discharge_premise(id), true)?
-        } else {
-            Vec::new()
-        };
-
         self.ignore_remaining_attributes()?;
         self.expect_token(Token::CloseParen)?;
 
@@ -1001,7 +989,6 @@ impl<'p, 's> Parser<'p, 's> {
             rule,
             premises,
             args,
-            discharge,
         };
         Ok((id, step))
     }
@@ -1026,31 +1013,6 @@ impl<'p, 's> Parser<'p, 's> {
             return Err(self.err(error, position));
         }
         Ok((depth, index))
-    }
-
-    /// Parses an argument for the `:discharge` attribute.
-    ///
-    /// Due to a bug in veriT, commands local to the current subproof are passed by their "relative"
-    /// id. That is, the command `t5.t4.h2` is passed as simply `h2`. This behavior is not present
-    /// in other SMT solvers, like cvc5. To work around that, this function tries to find the
-    /// command considering both possibilities.
-    fn parse_discharge_premise(&mut self, root_id: &str) -> CarcaraResult<(usize, usize)> {
-        let position = self.current_position;
-        let id = self.expect_symbol()?;
-        let absolute_id = format!("{}.{}", root_id, id);
-        let id = HashCache::new(id);
-        let absolute_id = HashCache::new(absolute_id.as_str());
-        self.state
-            .step_ids
-            .get_with_depth(&absolute_id)
-            .or_else(|| self.state.step_ids.get_with_depth(&id))
-            .map(|(d, &i)| (d, i))
-            .ok_or_else(|| {
-                self.err(
-                    ParserError::UndefinedStepId(id.unwrap().to_owned()),
-                    position,
-                )
-            })
     }
 
     /// Parses an `anchor` proof command. This method assumes that the `(` and `anchor` tokens were

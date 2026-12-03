@@ -221,14 +221,6 @@ impl<'c> Checker<'c> {
 
                     let time = Instant::now();
                     self.check_step(step, previous_command, &iter, &problem.prelude)
-                        .and_then(|()| match iter.current_subproof() {
-                            // The last step of a subproof must discharge all of its local
-                            // assumptions
-                            Some(subproof) if is_end_of_subproof => {
-                                check_discharge(subproof, iter.depth(), &step.discharge)
-                            }
-                            _ => Ok(()),
-                        })
                         .map_err(|e| e.at(&step.id, &step.rule, proof_file_name))?;
                     let time = time.elapsed();
                     stats.add_step_measurement(proof_file_name, &step.id, &step.rule, time);
@@ -341,7 +333,9 @@ impl<'c> Checker<'c> {
         if self.config.allowed_rules.contains(&step.rule) {
             return Ok(());
         }
-        if !step.discharge.is_empty() && step.rule != "subproof" {
+
+        let local_assumptions = iter.current_local_assumptions().unwrap_or(&[]);
+        if previous_command.is_some() && !local_assumptions.is_empty() && step.rule != "subproof" {
             return err!("only the `subproof` rule may discharge local assumptions");
         }
 
@@ -358,11 +352,6 @@ impl<'c> Checker<'c> {
                 let command = iter.get_premise(p);
                 Premise::new(p, command)
             })
-            .collect();
-        let discharge: Vec<_> = step
-            .discharge
-            .iter()
-            .map(|&i| iter.get_premise(i))
             .collect();
 
         if let Some(custom_checker) = self.config.rule_checkers.get(&step.rule) {
@@ -393,7 +382,7 @@ impl<'c> Checker<'c> {
             pool: self.pool,
             context: &mut self.context,
             previous_command,
-            discharge: &discharge,
+            local_assumptions,
             polyeq_time: &mut polyeq_time,
             rare_rules: self.rare_rules,
         };
@@ -432,26 +421,6 @@ impl<'c> Checker<'c> {
         )?;
 
         self.run_stats.polyeq_time += polyeq_time;
-        Ok(())
-    }
-}
-
-fn check_discharge(
-    subproof: &[ProofCommand],
-    depth: usize,
-    discharge: &[(usize, usize)],
-) -> RuleResult {
-    let discharge: IndexSet<_> = discharge.iter().collect();
-    if let Some((_, not_discharged)) = subproof
-        .iter()
-        .enumerate()
-        .find(|&(i, command)| command.is_assume() && !discharge.contains(&(depth, i)))
-    {
-        err!(
-            "local assumption '{}' was not discharged",
-            not_discharged.id(),
-        )
-    } else {
         Ok(())
     }
 }

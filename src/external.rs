@@ -537,8 +537,8 @@ pub fn insert_solver_proof(
     // assumptions there, but one of them has id "...a5").
     let mut next_assumption_id = clause.len() + 1;
 
-    // we have to make sure the assumptions are given in the right order as the conclusion
-    let discharge = (0..clause.len() - 1)
+    // we have to make sure the assumptions are in the same order as the conclusion
+    let assumptions = (0..clause.len() - 1)
         .map(|i| {
             let Some(t) = match_term!((not t) = &clause[i]) else {
                 unreachable!()
@@ -583,12 +583,12 @@ pub fn insert_solver_proof(
         rule: "subproof".to_owned(),
         premises: Vec::new(),
         args: Vec::new(),
-        discharge,
         previous_step: Some(proof),
     }));
 
     let subproof = Rc::new(ProofNode::Subproof(SubproofNode {
         last_step,
+        assumptions,
         args: Vec::new(),
         // Since the subproof was inserted from the solver proof, it cannot reference anything
         // outside of it.

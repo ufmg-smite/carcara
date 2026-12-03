@@ -22,7 +22,6 @@ fn proof_node_to_command(node: &Rc<ProofNode>) -> ProofCommand {
             rule: s.rule.clone(),
             premises: Vec::new(),
             args: s.args.clone(),
-            discharge: Vec::new(),
         }),
         ProofNode::Subproof(s) => proof_node_to_command(&s.last_step),
     }

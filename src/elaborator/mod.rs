@@ -324,7 +324,6 @@ fn add_refl_step(
         rule: "refl".to_owned(),
         premises: Vec::new(),
         args: Vec::new(),
-        discharge: Vec::new(),
         previous_step: None,
     }))
 }
@@ -340,7 +339,6 @@ fn add_symm_step(pool: &mut Pool, node: &Rc<ProofNode>, id: String) -> Rc<ProofN
         rule: "symm".into(),
         premises: vec![node.clone()],
         args: Vec::new(),
-        discharge: Vec::new(),
         previous_step: None,
     }))
 }
@@ -458,12 +456,7 @@ where
             ProofNode::Step(s) if !is_done => {
                 todo.push((node, true));
 
-                let all_premises = s
-                    .premises
-                    .iter()
-                    .chain(&s.discharge)
-                    .chain(&s.previous_step)
-                    .rev();
+                let all_premises = s.premises.iter().chain(&s.previous_step).rev();
                 todo.extend(
                     all_premises.filter_map(|p| (!cache.contains_key(p)).then_some((p, false))),
                 );
@@ -472,19 +465,16 @@ where
             }
             ProofNode::Step(s) => {
                 let premises: Vec<_> = s.premises.iter().map(|p| cache[p].clone()).collect();
-                let discharge: Vec<_> = s.discharge.iter().map(|p| cache[p].clone()).collect();
                 let previous_step = s.previous_step.as_ref().map(|p| cache[p].clone());
                 let changed = s
                     .premises
                     .iter()
-                    .chain(s.discharge.iter())
                     .chain(s.previous_step.iter())
                     .any(|p| *p != cache[p]);
 
                 let new_node = if changed {
                     Rc::new(ProofNode::Step(StepNode {
                         premises,
-                        discharge,
                         previous_step,
                         ..s.clone()
                     }))
@@ -509,6 +499,7 @@ where
                 todo.push((node, true));
                 todo.push((&s.last_step, false));
                 todo.extend(s.extra_steps.iter().rev().map(|node| (node, false)));
+                todo.extend(s.assumptions.iter().rev().map(|node| (node, false)));
                 outbound_premises_stack.push(IndexSet::new());
                 context.push(&s.args);
                 continue;
@@ -518,11 +509,9 @@ where
                 let outbound_premises =
                     outbound_premises_stack.pop().unwrap().into_iter().collect();
                 let last_step = cache[&s.last_step].clone();
-                let extra_steps: Vec<_> = s
-                    .extra_steps
-                    .iter()
-                    .map(|node| cache[node].clone())
-                    .collect();
+
+                let assumptions: Vec<_> = s.assumptions.iter().map(|a| cache[a].clone()).collect();
+                let extra_steps: Vec<_> = s.extra_steps.iter().map(|s| cache[s].clone()).collect();
 
                 // If the subproof is unchanged, we keep the original node, so the steps that use it
                 // as a premise are not considered changed
@@ -531,6 +520,7 @@ where
                 } else {
                     Rc::new(ProofNode::Subproof(SubproofNode {
                         last_step,
+                        assumptions,
                         args: s.args.clone(),
                         outbound_premises,
                         extra_steps,

@@ -204,7 +204,6 @@ impl<'a> PolyeqElaborator<'a> {
                     rule: "bind_let".to_owned(),
                     premises: premises.clone(),
                     args: Vec::new(),
-                    discharge: Vec::new(),
                     previous_step: Some(previous),
                 };
                 // The premises to the `bind_let` step are outbound, so we need to pass them to
@@ -367,6 +366,8 @@ impl<'a> PolyeqElaborator<'a> {
 
         Rc::new(ProofNode::Subproof(SubproofNode {
             last_step: Rc::new(ProofNode::Step(last_step)),
+            // this is only used for `bind` and `bind_let`, which can't discharge any assumptions
+            assumptions: Vec::new(),
             args,
             outbound_premises,
             extra_steps: Vec::new(),

@@ -172,7 +172,6 @@ fn run_rare_tests(test_name: &str, definitions: &str, cases: &[(&str, bool)]) {
             rule: "hole".into(),
             premises: Vec::new(),
             args: Vec::new(),
-            discharge: Vec::new(),
         }));
 
         let mut checker = checker::Checker::new(&mut pool, &rare_rules, checker::Config::new());

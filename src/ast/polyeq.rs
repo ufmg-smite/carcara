@@ -574,7 +574,6 @@ impl PolyeqComparable for ProofStep {
             && a.rule == b.rule
             && a.premises == b.premises
             && comp.eq(&a.args, &b.args)
-            && a.discharge == b.discharge
     }
 }
 

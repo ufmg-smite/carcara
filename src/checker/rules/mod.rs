@@ -24,7 +24,7 @@ pub struct RuleArgs<'a> {
     // is closing, because it may be implicitly referenced, and it is not given as premises. If a
     // rule is not ending a subproof, this should be `None`.
     pub(super) previous_command: Option<Premise<'a>>,
-    pub(super) discharge: &'a [&'a ProofCommand],
+    pub(super) local_assumptions: &'a [ProofCommand],
 
     pub(super) polyeq_time: &'a mut Duration,
 }

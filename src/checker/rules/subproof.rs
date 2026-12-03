@@ -16,7 +16,7 @@ pub fn subproof(
         pool,
         context,
         previous_command,
-        discharge,
+        local_assumptions,
         polyeq_time,
         ..
     }: RuleArgs,
@@ -30,16 +30,13 @@ pub fn subproof(
         "'subproof' rule can't close a subproof whose anchor has arguments"
     );
 
-    assert_clause_len(conclusion, discharge.len() + 1)?;
-
-    for (assumption, t) in discharge.iter().zip(conclusion) {
-        match assumption {
-            ProofCommand::Assume { id: _, term } => {
-                let t = t.remove_negation_err()?;
-                assert_polyeq(term, t, polyeq_time)?;
-            }
-            other => return err!("discharge must be 'assume' command: '{}'", other.id()),
-        }
+    assert_clause_len(conclusion, local_assumptions.len() + 1)?;
+    for (assumption, t) in local_assumptions.iter().zip(conclusion) {
+        let ProofCommand::Assume { term, .. } = assumption else {
+            unreachable!()
+        };
+        let t = t.remove_negation_err()?;
+        assert_polyeq(term, t, polyeq_time)?;
     }
 
     let phi = match previous_command.clause {

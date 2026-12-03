@@ -36,7 +36,6 @@ fn check_proof(
         rule: "hole".into(),
         premises: Vec::new(),
         args: Vec::new(),
-        discharge: Vec::new(),
     }));
     let proof = Proof {
         constant_definitions: Vec::new(),
