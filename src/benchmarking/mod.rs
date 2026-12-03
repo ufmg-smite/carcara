@@ -271,10 +271,9 @@ impl CsvStats {
         }
     }
 
-    // TODO: use Path
-    /// Writes the benchmark results to the given writers: one CSV for the run measurements and one
+    /// Writes the benchmark results to the given files: one CSV for the run measurements and one
     /// for the step measurements.
-    pub fn write_csv(self, runs_file: &str, steps_file: &str) -> Result<(), crate::Error> {
+    pub fn write_csv(self, runs_file: &Path, steps_file: &Path) -> Result<(), crate::Error> {
         fs::File::create(runs_file)
             .and_then(|mut f| Self::write_runs_csv(self.runs, &mut f))
             .map_err(|inner| crate::Error::Io { inner, file: runs_file.into() })?;

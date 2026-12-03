@@ -262,7 +262,9 @@ fn bench_command(options: BenchCommandOptions) -> CliResult<bool> {
             options.elaborate.then_some((elab_config, pipeline)),
         );
         result.print_status();
-        result.stats.write_csv("runs.csv", "steps.csv")?;
+        result
+            .stats
+            .write_csv("runs.csv".as_ref(), "steps.csv".as_ref())?;
         Ok(result.num_errors == 0)
     } else {
         let result = benchmarking::run_benchmark::<SummaryStats>(
