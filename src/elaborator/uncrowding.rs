@@ -207,7 +207,6 @@ fn add_partial_resolution_step<'a>(
         rule: "resolution".to_owned(),
         premises: premises.iter().map(|p| p.node.clone()).collect(),
         args,
-        discharge: Vec::new(),
         previous_step: None,
     }));
 
@@ -232,7 +231,6 @@ fn add_partial_resolution_step<'a>(
             rule: "contraction".to_owned(),
             premises: vec![resolution_step],
             args: Vec::new(),
-            discharge: Vec::new(),
             previous_step: None,
         }));
         Ok((contraction_step, new_conclusion))

@@ -323,12 +323,12 @@ impl Print for Proof {
                         p.s_expr(f, head, tail)?;
                     }
 
-                    if let [head, tail @ ..] = step.discharge.as_slice() {
-                        let id = iter.get_premise(*head).id();
-                        write!(f, " :discharge ({}", quote_symbol(id))?;
-                        for discharge in tail {
-                            let id = iter.get_premise(*discharge).id();
-                            write!(f, " {}", quote_symbol(id))?;
+                    if iter.is_end_step()
+                        && let Some([head, tail @ ..]) = iter.current_local_assumptions()
+                    {
+                        write!(f, " :discharge ({}", quote_symbol(head.id()))?;
+                        for a in tail {
+                            write!(f, " {}", quote_symbol(a.id()))?;
                         }
                         write!(f, ")")?;
                     }

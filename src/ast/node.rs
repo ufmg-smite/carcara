@@ -152,8 +152,7 @@ impl Rc<ProofNode> {
                         todo.push((previous, false));
                     }
 
-                    let premises_and_discharge = s.premises.iter().chain(s.discharge.iter()).rev();
-                    todo.extend(premises_and_discharge.map(|node| (node, false)));
+                    todo.extend(s.premises.iter().rev().map(|node| (node, false)));
                     continue;
                 }
                 ProofNode::Subproof(s) if !is_done => {
@@ -167,6 +166,7 @@ impl Rc<ProofNode> {
 
                     todo.push((node, true));
                     todo.push((&s.last_step, false));
+                    todo.extend(s.assumptions.iter().rev().map(|node| (node, false)));
                     continue;
                 }
                 _ => (),
@@ -212,9 +212,6 @@ pub struct StepNode {
     /// The step arguments, given via the `:args` attribute.
     pub args: Vec<Rc<Term>>,
 
-    /// The local premises that this step discharges, given via the `:discharge` attribute.
-    pub discharge: Vec<Rc<ProofNode>>,
-
     /// If this step is the last step in a subproof, this holds the (implicitly referenced) previous
     /// step in the subproof.
     pub previous_step: Option<Rc<ProofNode>>,
@@ -225,6 +222,9 @@ pub struct StepNode {
 pub struct SubproofNode {
     /// The last step in the subproof.
     pub last_step: Rc<ProofNode>,
+
+    /// The subproof's local `assume` commands.
+    pub assumptions: Vec<Rc<ProofNode>>,
 
     /// The arguments of the subproof.
     ///
@@ -289,11 +289,6 @@ fn proof_list_to_nodes(commands: Vec<ProofCommand>) -> ProofNodeForest {
                     .into_iter()
                     .map(|(depth, index)| stack[depth].accumulator[index].clone())
                     .collect();
-                let discharge: Vec<_> = s
-                    .discharge
-                    .into_iter()
-                    .map(|(depth, index)| stack[depth].accumulator[index].clone())
-                    .collect();
 
                 for p in &premises {
                     if p.depth() < stack.len() - 1 {
@@ -316,7 +311,6 @@ fn proof_list_to_nodes(commands: Vec<ProofCommand>) -> ProofNodeForest {
                     rule: s.rule,
                     premises,
                     args: s.args,
-                    discharge,
                     previous_step,
                 })
             }
@@ -346,13 +340,16 @@ fn proof_list_to_nodes(commands: Vec<ProofCommand>) -> ProofNodeForest {
                 }
 
                 let last_step = frame.accumulator.pop().unwrap();
+                let (assumptions, extra_steps) =
+                    frame.accumulator.into_iter().partition(|c| c.is_assume());
                 ProofNode::Subproof(SubproofNode {
                     last_step,
+                    assumptions,
                     args: frame.args,
                     outbound_premises: frame.outbound_premises.into_iter().collect(),
                     // We make sure all other steps are included as extra steps, even if they're
                     // not used
-                    extra_steps: frame.accumulator,
+                    extra_steps,
                 })
             }
         };
@@ -394,20 +391,17 @@ fn proof_nodes_to_list(proof: &ProofNodeForest) -> Vec<ProofCommand> {
                     todo.push((previous, false));
                 }
 
-                let premises_and_discharge = s.premises.iter().chain(s.discharge.iter()).rev();
-                todo.extend(premises_and_discharge.map(|node| (node, false)));
+                todo.extend(s.premises.iter().rev().map(|node| (node, false)));
                 continue;
             }
             ProofNode::Step(s) => {
                 let premises: Vec<_> = s.premises.iter().map(|node| seen[node]).collect();
-                let discharge: Vec<_> = s.discharge.iter().map(|node| seen[node]).collect();
                 ProofCommand::Step(ProofStep {
                     id: s.id.clone(),
                     clause: s.clause.clone(),
                     rule: s.rule.clone(),
                     premises,
                     args: s.args.clone(),
-                    discharge,
                 })
             }
             ProofNode::Subproof(s) if !is_done => {
@@ -427,6 +421,7 @@ fn proof_nodes_to_list(proof: &ProofNodeForest) -> Vec<ProofCommand> {
                 todo.push((node, true));
                 todo.push((&s.last_step, false));
                 todo.extend(s.extra_steps.iter().rev().map(|node| (node, false)));
+                todo.extend(s.assumptions.iter().rev().map(|node| (node, false)));
                 stack.push(Vec::new());
                 continue;
             }
@@ -505,16 +500,8 @@ pub fn compare_nodes(a: &Rc<ProofNode>, b: &Rc<ProofNode>) -> bool {
         ) => a_id == b_id && a_depth == b_depth && a_term == b_term,
         (ProofNode::Step(a), ProofNode::Step(b)) => {
             a.id == b.id && a.depth == b.depth && a.clause == b.clause && a.args == b.args && {
-                let a_prems = a
-                    .premises
-                    .iter()
-                    .chain(&a.discharge)
-                    .chain(&a.previous_step);
-                let b_prems = b
-                    .premises
-                    .iter()
-                    .chain(&b.discharge)
-                    .chain(&b.previous_step);
+                let a_prems = a.premises.iter().chain(&a.previous_step);
+                let b_prems = b.premises.iter().chain(&b.previous_step);
                 a_prems.zip(b_prems).all(|(a, b)| compare_nodes(a, b))
             }
         }

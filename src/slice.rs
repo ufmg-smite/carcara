@@ -5,7 +5,6 @@ use std::collections::{HashMap, VecDeque};
 use crate::ast::{Proof, ProofCommand, ProofStep, Rc, Subproof, Term, pool::Pool};
 
 enum PremiseType {
-    Discharge,
     Premise,
     SubproofEnd,
 }
@@ -36,14 +35,6 @@ fn get_step_to_premises(
             .iter()
             .map(|p| (iter.get_premise(*p).id().to_owned(), PremiseType::Premise))
             .collect();
-
-        let mut discharge: Vec<(String, PremiseType)> = step
-            .discharge
-            .iter()
-            .map(|p| (iter.get_premise(*p).id().to_owned(), PremiseType::Discharge))
-            .collect();
-
-        premises.append(&mut discharge);
 
         if iter.is_end_step() {
             let previous = iter.current_subproof().unwrap().iter().nth_back(1).unwrap();
@@ -172,7 +163,7 @@ fn get_slice_body(
                 let ProofCommand::Step(ult) = &ult else {
                     unreachable!()
                 };
-                for p in ult.premises.iter().chain(&ult.discharge) {
+                for p in &ult.premises {
                     to_keep.insert(iter.get_premise(*p).id().to_owned(), false);
                 }
             }
@@ -223,29 +214,18 @@ fn get_slice_body(
                     };
 
                     let step = if need_premises {
-                        let (premises, discharge) =
+                        let premises =
                             if let Some(premise_ids) = id_to_premise_ids.get(command.id()) {
-                                (
-                                    premise_ids
-                                        .iter()
-                                        .filter(|(_, t)| matches!(t, PremiseType::Premise))
-                                        .map(|(s, _)| id_to_index[s])
-                                        .collect(),
-                                    premise_ids
-                                        .iter()
-                                        .filter(|(_, t)| matches!(t, PremiseType::Discharge))
-                                        .map(|(s, _)| id_to_index[s])
-                                        .collect(),
-                                )
+                                premise_ids
+                                    .iter()
+                                    .filter(|(_, t)| matches!(t, PremiseType::Premise))
+                                    .map(|(s, _)| id_to_index[s])
+                                    .collect()
                             } else {
-                                (Vec::new(), Vec::new())
+                                Vec::new()
                             };
 
-                        ProofStep {
-                            premises,
-                            discharge,
-                            ..proof_step.clone()
-                        }
+                        ProofStep { premises, ..proof_step.clone() }
                     } else {
                         // If the step we are placing occurs after the target step and is the second to last step of a subproof,
                         // we should include child as a premise for it with :rule hole :args trust.
@@ -260,7 +240,6 @@ fn get_slice_body(
                                 Vec::new()
                             },
                             args: vec![trust.clone()],
-                            discharge: Vec::new(), // The trust rule doesn't discharge any assumptions
                         }
                     };
 
@@ -333,7 +312,6 @@ fn get_slice_body(
         rule: "hole".to_owned(),
         premises: vec![child.unwrap()],
         args: vec![trust],
-        discharge: Vec::new(),
     };
     stack
         .last_mut()

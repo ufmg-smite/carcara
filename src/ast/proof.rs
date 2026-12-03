@@ -59,10 +59,6 @@ pub struct ProofStep {
 
     /// The step arguments, given via the `:args` attribute.
     pub args: Vec<Rc<Term>>,
-
-    /// The local premises that this step discharges, given via the `:discharge` attribute, and
-    /// indexed similarly to premises.
-    pub discharge: Vec<(usize, usize)>,
 }
 
 /// A subproof.

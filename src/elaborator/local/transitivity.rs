@@ -167,7 +167,6 @@ pub fn eq_transitive(
         rule: rule.to_owned(),
         premises: Vec::new(),
         args: Vec::new(),
-        discharge: Vec::new(),
         previous_step: None,
     }));
 
@@ -194,7 +193,6 @@ pub fn eq_transitive(
             rule: "weakening".to_owned(),
             premises: vec![latest_step],
             args: Vec::new(),
-            discharge: Vec::new(),
             previous_step: None,
         }));
     }
@@ -206,7 +204,6 @@ pub fn eq_transitive(
         rule: "reordering".to_owned(),
         premises: vec![latest_step],
         args: Vec::new(),
-        discharge: Vec::new(),
         previous_step: None,
     })))
 }
@@ -283,7 +280,6 @@ fn flip_eq_transitive_premises(
         rule: "resolution".to_owned(),
         premises,
         args,
-        discharge: Vec::new(),
         previous_step: None,
     }))
 }

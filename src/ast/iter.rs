@@ -35,7 +35,13 @@ use super::*;
 /// # }
 /// ```
 pub struct ProofIter<'a> {
-    stack: Vec<(usize, &'a [ProofCommand])>,
+    stack: Vec<Frame<'a>>,
+}
+
+struct Frame<'a> {
+    pos: usize,
+    commands: &'a [ProofCommand],
+    assumptions: &'a [ProofCommand],
 }
 
 impl<'a> ProofIter<'a> {
@@ -46,7 +52,8 @@ impl<'a> ProofIter<'a> {
 
     /// Constructs a new `ProofIter`, starting at the given index.
     pub fn new_at_position(commands: &'a [ProofCommand], pos: usize) -> Self {
-        Self { stack: vec![(pos, commands)] }
+        let frame = Frame { pos, commands, assumptions: &[] };
+        Self { stack: vec![frame] }
     }
 
     /// Returns the current nesting depth of the iterator, or more precisely, the nesting depth of
@@ -64,22 +71,29 @@ impl<'a> ProofIter<'a> {
 
     /// Returns a slice to the commands of the inner-most open subproof.
     pub fn current_subproof(&self) -> Option<&[ProofCommand]> {
-        self.is_in_subproof().then(|| self.stack.last().unwrap().1)
+        self.is_in_subproof()
+            .then(|| self.stack.last().unwrap().commands)
+    }
+
+    /// Returns a slice to the local assumptions of the inner-most open subproof.
+    pub fn current_local_assumptions(&self) -> Option<&[ProofCommand]> {
+        self.is_in_subproof()
+            .then(|| self.stack.last().unwrap().assumptions)
     }
 
     /// Returns `true` if the last command that was returned was the end step of the current
     /// subproof.
     pub fn is_end_step(&self) -> bool {
         self.is_in_subproof() && {
-            let &(i, commands) = self.stack.last().unwrap();
-            i == commands.len()
+            let frame = self.stack.last().unwrap();
+            frame.pos == frame.commands.len()
         }
     }
 
     /// Returns the command referenced by a premise index of the form (depth, index in subproof).
     /// This method may panic if the premise index does not refer to a valid command.
     pub fn get_premise(&self, (depth, index): (usize, usize)) -> &ProofCommand {
-        &self.stack[depth].1[index]
+        &self.stack[depth].commands[index]
     }
 }
 
@@ -87,8 +101,8 @@ impl<'a> Iterator for ProofIter<'a> {
     type Item = &'a ProofCommand;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (i, commands) = self.stack.last_mut()?;
-        if *i == commands.len() {
+        let frame = self.stack.last_mut()?;
+        if frame.pos == frame.commands.len() {
             if self.is_in_subproof() {
                 self.stack.pop();
                 self.next()
@@ -96,10 +110,23 @@ impl<'a> Iterator for ProofIter<'a> {
                 None
             }
         } else {
-            *i += 1;
-            let command = &commands[*i - 1];
+            frame.pos += 1;
+            let command = &frame.commands[frame.pos - 1];
             if let ProofCommand::Subproof(subproof) = command {
-                self.stack.push((0, &subproof.commands));
+                // TODO: this a bit of a hacky way to slice the local assumptions, since it requires
+                // rescanning the commands array. it could instead be done in the parser and stored
+                // in the AST
+                let first_step_index = subproof
+                    .commands
+                    .iter()
+                    .position(|c| !c.is_assume())
+                    .unwrap();
+                let new_frame = Frame {
+                    pos: 0,
+                    commands: &subproof.commands,
+                    assumptions: &subproof.commands[..first_step_index],
+                };
+                self.stack.push(new_frame);
             }
             Some(command)
         }

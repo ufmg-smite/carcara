@@ -729,14 +729,7 @@ impl VecToVecTranslator<'_> for EunoiaTranslator {
         let mut eunoia_premises: Vec<Rc<EunoiaTerm>> = Vec::new();
 
         match command {
-            ProofCommand::Step(ProofStep {
-                id,
-                clause,
-                rule,
-                premises,
-                args,
-                discharge,
-            }) => {
+            ProofCommand::Step(ProofStep { id, clause, rule, premises, args }) => {
                 // Add premises actually present in the original step command.
                 eunoia_premises.extend(
                     premises
@@ -804,9 +797,8 @@ impl VecToVecTranslator<'_> for EunoiaTranslator {
                         // Id of the premise step
                         let mut id_premise: Symbol = "".to_owned();
 
-                        discharge.iter().rev().for_each(|discharged_assumption| {
-                            let assumption = iter.get_premise(*discharged_assumption);
-
+                        let local_assumptions = iter.current_local_assumptions().unwrap_or(&[]);
+                        local_assumptions.iter().rev().for_each(|assumption| {
                             // TODO: we are discarding vector premises
                             match assumption {
                                 ProofCommand::Assume { id: _, term } => {
