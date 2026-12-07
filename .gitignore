@@ -1,4 +1,5 @@
 /target
 /benchmarks
+/wasm/dist
 .vscode/
 .devcontainer/

@@ -14,6 +14,9 @@ Alternatively, you can install Carcara directly (without cloning this repository
 cargo install --git https://github.com/ufmg-smite/carcara.git
 ```
 
+Carcara can also be compiled to WebAssembly, to run in a browser or in Node. See
+[`wasm/README.md`](wasm/README.md).
+
 ## Usage
 To check a proof file with Carcara, use the `check` command, passing both the proof file and the
 original SMT-LIB problem file:
