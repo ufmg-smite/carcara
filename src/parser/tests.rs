@@ -680,6 +680,27 @@ fn test_step() {
 }
 
 #[test]
+fn test_hole_args() {
+    let mut p = Pool::new();
+    // The arguments of a `hole` are not parsed, so they don't have to be valid terms, but a first
+    // argument that is a string literal is kept
+    let input = "
+        (step t1 (cl) :rule hole :args (\"TRUST_THEORY_REWRITE\" (undeclared 1) 2))
+        (step t2 (cl) :rule hole :args ((undeclared 1) \"TRUST_THEORY_REWRITE\"))
+    ";
+    let proof = parse_proof(&mut p, input);
+    let args = |i: usize| match &proof.commands[i] {
+        ProofCommand::Step(step) => step.args.clone(),
+        _ => panic!("expected a step"),
+    };
+    assert_eq!(
+        args(0),
+        vec![p.add(Term::new_string("TRUST_THEORY_REWRITE"))]
+    );
+    assert!(args(1).is_empty());
+}
+
+#[test]
 fn test_premises_in_subproofs() {
     let mut p = Pool::new();
     let input = "

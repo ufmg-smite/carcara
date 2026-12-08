@@ -213,15 +213,15 @@ pub struct CheckingOptions {
     pub check_hole_rewrites: bool,
 
     /// Print the egglog program generated for each checked hole rewrite.
-    #[clap(long, requires = "check-hole-rewrites")]
+    #[clap(long, requires = "check_hole_rewrites")]
     pub print_egglog: bool,
 
     /// Keep running RARE egglog schedules until goals are saturated.
-    #[clap(long = "continuous-saturation", requires = "check-hole-rewrites")]
+    #[clap(long = "continuous-saturation", requires = "check_hole_rewrites")]
     pub continuous_saturation: bool,
 
     /// Cooperative time budget in milliseconds for each RARE hole rewrite.
-    #[clap(long, requires = "check-hole-rewrites", value_name = "MILLISECONDS")]
+    #[clap(long, requires = "check_hole_rewrites", value_name = "MILLISECONDS")]
     pub rare_check_timeout: Option<u64>,
 }
 
@@ -540,5 +540,18 @@ impl IntoConfig for (ElaborationOptions, ToolOptions) {
             .hole_solver(t.smt_solver.clone())
             .sat_ref_tools(t.into_config());
         (config, pipeline)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn test_cli_definition() {
+        // Among other things, this checks that every argument named in a `requires` exists. Clap
+        // only checks this in debug builds, where a wrong name panics when the command is built
+        Cli::command().debug_assert();
     }
 }
