@@ -12,8 +12,7 @@ use crate::{
     Error,
     ast::{
         ContextStack, Polyeq, Problem, ProofNode, ProofNodeForest, Rc, StepNode, SubproofNode,
-        Term, build_term, match_term,
-        pool::{PrimitivePool, TermPool},
+        Term, build_term, match_term, pool::Pool,
     },
     external::{ExternalTool, SatTools},
 };
@@ -86,14 +85,14 @@ pub enum ElaborationPass {
 
 /// A proof elaborator for Alethe.
 pub struct Elaborator<'e> {
-    pool: &'e mut PrimitivePool,
+    pool: &'e mut Pool,
     problem: &'e Problem,
     config: Config,
 }
 
 impl<'e> Elaborator<'e> {
     /// Constructs a new [`Elaborator`] with the given `pool`, `problem`, and `config`.
-    pub fn new(pool: &'e mut PrimitivePool, problem: &'e Problem, config: Config) -> Self {
+    pub fn new(pool: &'e mut Pool, problem: &'e Problem, config: Config) -> Self {
         Self { pool, problem, config }
     }
 
@@ -151,9 +150,7 @@ impl<'e> Elaborator<'e> {
                     if self.config.sat_ref_tools.is_some() {
                         current.mutate(|_, node, _| match node.as_ref() {
                             ProofNode::Step(s) if (s.rule == "sat_refutation") => {
-                                // TODO: proper error handling
-                                Ok(sat_refutation::sat_refutation(self, s)
-                                    .unwrap_or_else(|| node.clone()))
+                                sat_refutation::sat_refutation(self, s).map_err(|e| e.at(s))
                             }
                             _ => Ok(node.clone()),
                         })
@@ -179,6 +176,7 @@ impl<'e> Elaborator<'e> {
                 "subproof" => polyeq::subproof::subproof,
                 "ite_intro" => polyeq::tautology::ite_intro,
                 "bfun_elim" => polyeq::clausification::bfun_elim,
+                "distinct_elim" => polyeq::clausification::distinct_elim,
                 _ => return None,
             })
         }
@@ -187,7 +185,8 @@ impl<'e> Elaborator<'e> {
             ProofNode::Assume { id, depth, term }
                 if context.is_empty() && !self.problem.premises.contains(term) =>
             {
-                Ok(self.elaborate_assume(id, *depth, term))
+                self.elaborate_assume(id, *depth, term)
+                    .map_err(|e| e.at_assume(id))
             }
             ProofNode::Step(s) => {
                 if let Some(func) = get_elaboration_function(&s.rule) {
@@ -255,7 +254,12 @@ impl<'e> Elaborator<'e> {
         })
     }
 
-    fn elaborate_assume(&mut self, id: &str, depth: usize, term: &Rc<Term>) -> Rc<ProofNode> {
+    fn elaborate_assume(
+        &mut self,
+        id: &str,
+        depth: usize,
+        term: &Rc<Term>,
+    ) -> Result<Rc<ProofNode>, ElaborationError> {
         let mut found = None;
         for p in &self.problem.premises {
             if Polyeq::new()
@@ -280,7 +284,7 @@ impl<'e> Elaborator<'e> {
             self.pool,
             premise.clone(),
             term.clone(),
-        );
+        )?;
 
         let equiv1_step = Rc::new(ProofNode::Step(StepNode {
             id: ids.next_id(),
@@ -294,7 +298,7 @@ impl<'e> Elaborator<'e> {
             ..Default::default()
         }));
 
-        Rc::new(ProofNode::Step(StepNode {
+        Ok(Rc::new(ProofNode::Step(StepNode {
             id: ids.next_id(),
             depth,
             clause: vec![term.clone()],
@@ -302,12 +306,12 @@ impl<'e> Elaborator<'e> {
             premises: vec![new_assume, equiv1_step],
             args: vec![premise, self.pool.bool_true()],
             ..Default::default()
-        }))
+        })))
     }
 }
 
 fn add_refl_step(
-    pool: &mut dyn TermPool,
+    pool: &mut Pool,
     a: Rc<Term>,
     b: Rc<Term>,
     id: String,
@@ -325,7 +329,7 @@ fn add_refl_step(
     }))
 }
 
-fn add_symm_step(pool: &mut PrimitivePool, node: &Rc<ProofNode>, id: String) -> Rc<ProofNode> {
+fn add_symm_step(pool: &mut Pool, node: &Rc<ProofNode>, id: String) -> Rc<ProofNode> {
     assert_eq!(node.clause().len(), 1);
     let (a, b) = match_term!((= a b) = node.clause()[0]).unwrap();
     let clause = vec![build_term!(pool, (= {b.clone()} {a.clone()}))];
@@ -342,7 +346,7 @@ fn add_symm_step(pool: &mut PrimitivePool, node: &Rc<ProofNode>, id: String) -> 
 }
 
 fn add_trans_step(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     nodes: impl IntoIterator<Item = Rc<ProofNode>>,
     id: String,
 ) -> Rc<ProofNode> {
@@ -361,8 +365,36 @@ fn add_trans_step(
     }))
 }
 
+/// Returns an error if the substitution of the current context is not idempotent, that is, if one
+/// of its values mentions a variable that it changes.
+///
+/// Inside such a context, a step `(= t u)` actually means `σ(t) = u`, and the `=` under this
+/// context is not necessarily symmetric. This means that every step that implicitly introduces
+/// symmetry must only reason about terms that σ doesn't change: `trans` needs its middle terms to
+/// be fixed by σ, and `symm` and `eq_symmetric` need all their terms to be fixed by σ. Elaborations
+/// that reorder equalities between terms changed by σ (e.g., `refl` modulo reordering, or `cong`
+/// with a flipped equality) can't be expressed with these restrictions, so we give up instead of
+/// producing a proof that doesn't check.
+///
+/// The most correct way to handle these cases would probably be to rename the variables of the
+/// anchor apart, making its substitution idempotent. That is, replace the variables it introduces
+/// with fresh ones, rename them in the right-hand sides of the steps inside the subproof, and then
+/// add a `bind` step whose substitution is idempotent to rename them back. However, correctly
+/// implementing this option is tricky, and I could not find (as of 2026-11-19) any real-world
+/// benchmark that reaches this restriction, so this is currently not supported.
+fn assert_idempotent_context(
+    pool: &mut Pool,
+    context: &mut ContextStack,
+) -> Result<(), ElaborationError> {
+    if context.is_idempotent(pool) {
+        Ok(())
+    } else {
+        Err(ElaborationError::NonIdempotentContext)
+    }
+}
+
 type ElaborationFunc =
-    fn(&mut PrimitivePool, &mut ContextStack, &StepNode) -> Result<Rc<ProofNode>, ElaborationError>;
+    fn(&mut Pool, &mut ContextStack, &StepNode) -> Result<Rc<ProofNode>, ElaborationError>;
 
 /// A proof that can be mutated by applying a function to each of its nodes.
 ///
@@ -449,12 +481,16 @@ where
                     .chain(s.previous_step.iter())
                     .any(|p| *p != cache[p]);
 
-                let new_node = Rc::new(ProofNode::Step(StepNode {
-                    premises,
-                    discharge,
-                    previous_step,
-                    ..s.clone()
-                }));
+                let new_node = if changed {
+                    Rc::new(ProofNode::Step(StepNode {
+                        premises,
+                        discharge,
+                        previous_step,
+                        ..s.clone()
+                    }))
+                } else {
+                    node.clone()
+                };
                 mutate_func(&mut context, &new_node, changed)?
             }
             ProofNode::Subproof(s) if !is_done => {
@@ -481,17 +517,25 @@ where
                 context.pop();
                 let outbound_premises =
                     outbound_premises_stack.pop().unwrap().into_iter().collect();
-                let extra_steps = s
+                let last_step = cache[&s.last_step].clone();
+                let extra_steps: Vec<_> = s
                     .extra_steps
                     .iter()
                     .map(|node| cache[node].clone())
                     .collect();
-                Rc::new(ProofNode::Subproof(SubproofNode {
-                    last_step: cache[&s.last_step].clone(),
-                    args: s.args.clone(),
-                    outbound_premises,
-                    extra_steps,
-                }))
+
+                // If the subproof is unchanged, we keep the original node, so the steps that use it
+                // as a premise are not considered changed
+                if last_step == s.last_step && extra_steps == s.extra_steps {
+                    node.clone()
+                } else {
+                    Rc::new(ProofNode::Subproof(SubproofNode {
+                        last_step,
+                        args: s.args.clone(),
+                        outbound_premises,
+                        extra_steps,
+                    }))
+                }
             }
         };
         outbound_premises_stack

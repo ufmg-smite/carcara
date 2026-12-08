@@ -2,10 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::ast::{
-    Proof, ProofCommand, ProofStep, Rc, Subproof, Term,
-    pool::{PrimitivePool, TermPool},
-};
+use crate::ast::{Proof, ProofCommand, ProofStep, Rc, Subproof, Term, pool::Pool};
 
 enum PremiseType {
     Discharge,
@@ -77,11 +74,14 @@ fn get_transitive_premises(
 
     queue.push_back((step_id, max_distance + 1)); // Different use of distance than in interface. Here it is the number of steps to include after this one
     while let Some((step_id, d)) = queue.pop_front() {
-        let last = d == 0;
-        // We should always default to needing premises if there's a conflict between what's already in the map and what would be added.
-        let keep_premises = !last || *id_to_keep_premises.get(&step_id).unwrap_or(&false);
+        // Since this is a BFS, each step is first reached with its largest remaining distance, so
+        // visiting it again can't change the result, so we can skip it
+        if id_to_keep_premises.contains_key(&step_id) {
+            continue;
+        }
+        let keep_premises = d > 0;
         id_to_keep_premises.insert(step_id.clone(), keep_premises);
-        if !last {
+        if keep_premises {
             for (premise, _) in step_to_premises.get(&step_id).unwrap_or(&Vec::new()) {
                 queue.push_back((premise.to_owned(), d - 1));
             }
@@ -104,7 +104,7 @@ struct Frame {
 fn get_slice_body(
     proof: &Proof,
     id: &str,
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     max_distance: usize,
 ) -> Option<Vec<ProofCommand>> {
     // The constant string trust to be used in the args list for every trust step
@@ -172,10 +172,8 @@ fn get_slice_body(
                 let ProofCommand::Step(ult) = &ult else {
                     unreachable!()
                 };
-                for (depth, i) in ult.premises.iter().chain(&ult.discharge) {
-                    // depth - 1 because root proof is not stored in subproof stack
-                    let id = subproof_stack[*depth - 1].commands[*i].id().to_owned();
-                    to_keep.insert(id, false);
+                for p in ult.premises.iter().chain(&ult.discharge) {
+                    to_keep.insert(iter.get_premise(*p).id().to_owned(), false);
                 }
             }
         }
@@ -233,7 +231,11 @@ fn get_slice_body(
                                         .filter(|(_, t)| matches!(t, PremiseType::Premise))
                                         .map(|(s, _)| id_to_index[s])
                                         .collect(),
-                                    proof_step.discharge.clone(),
+                                    premise_ids
+                                        .iter()
+                                        .filter(|(_, t)| matches!(t, PremiseType::Discharge))
+                                        .map(|(s, _)| id_to_index[s])
+                                        .collect(),
                                 )
                             } else {
                                 (Vec::new(), Vec::new())
@@ -345,7 +347,7 @@ fn get_slice_body(
 pub fn slice(
     proof: &Proof,
     id: &str,
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     max_distance: usize,
 ) -> Option<(Proof, Vec<Rc<Term>>)> {
     let sliced_step_commands = get_slice_body(proof, id, pool, max_distance)?;
@@ -360,9 +362,9 @@ pub fn slice(
     let mut asserts = Vec::new();
 
     for command in &new_proof.commands {
-        match command {
-            ProofCommand::Assume { term, .. } => asserts.push(term.clone()),
-            _ => break,
+        // `assume` commands may appear after steps, so we can't stop at the first step
+        if let ProofCommand::Assume { term, .. } = command {
+            asserts.push(term.clone());
         }
     }
 
@@ -374,7 +376,7 @@ mod tests {
     use super::*;
     use crate::{
         ast::{ProofNodeForest, compare_forests},
-        parser::{self, parse_instance, parse_instance_with_pool},
+        parser::{self, parse, parse_with_pool},
     };
 
     const PROBLEM_STRING: &str = "
@@ -402,11 +404,18 @@ mod tests {
         (anchor :step t5)
         (step t5.t1 (cl c) :rule hole)
         (step t5.t2 (cl (not c)) :rule hole)
-        (step t5 (cl c) :rule hole :premises (t5.t1))
+        (step t5 (cl c) :rule hole :premises (t4))
         (step t6 (cl) :rule hole :premises (t4 t5 a0 t2))
+        (anchor :step t7)
+        (assume t7.a0 b)
+        (assume t7.a1 c)
+        (step t7.t0 (cl c) :rule hole :premises (t7.a1))
+        (step t7.t1 (cl (not c)) :rule hole)
+        (step t7 (cl (not c) c) :rule hole :premises (a0) :discharge (t7.a1))
+        (step t8 (cl) :rule hole :premises (t7))
     ";
 
-    const PAIRS: [(&str, (&str, usize)); 6] = [
+    const PAIRS: [(&str, (&str, usize)); 8] = [
         // from t4, d=0 (normal step)
         (
             "(step t3 (cl (not (not a)) (or b b)) :rule hole :args (\"trust\"))
@@ -436,10 +445,10 @@ mod tests {
         ),
         // from t5.t2, testing previous bug where premises of subproof-ending step lead to a panic
         (
-            "(anchor :step t5)
-            (step t5.t1 (cl c) :rule hole :args (\"trust\"))
+            "(step t4 (cl a (or b b)) :rule hole :args (\"trust\"))
+            (anchor :step t5)
             (step t5.t2 (cl (not c)) :rule hole)
-            (step t5 (cl c) :rule hole :premises (t5.t1))
+            (step t5 (cl c) :rule hole :premises (t4))
             (step slice_end (cl) :rule hole :premises (t5) :args (\"trust\"))",
             ("t5.t2", 2),
         ),
@@ -451,9 +460,8 @@ mod tests {
             (step t3 (cl (not (not a)) (or b b)) :rule hole :args (\"trust\"))
             (step t4 (cl a (or b b)) :rule hole :premises (t3))
             (anchor :step t5)
-            (step t5.t1 (cl c) :rule hole :args (\"trust\"))
             (step t5.t2 (cl (not c)) :rule hole :args (\"trust\"))
-            (step t5 (cl c) :rule hole :premises (t5.t1))
+            (step t5 (cl c) :rule hole :premises (t4))
             (step t6 (cl) :rule hole :premises (t4 t5 a0 t2))
             (step slice_end (cl) :rule hole :premises (t6) :args (\"trust\"))",
             ("t6", 1),
@@ -468,22 +476,45 @@ mod tests {
             (step t3 (cl (not (not a)) (or b b)) :rule subproof :discharge (t3.a0))
             (step t4 (cl a (or b b)) :rule hole :premises (t3))
             (anchor :step t5)
-            (step t5.t1 (cl c) :rule hole)
             (step t5.t2 (cl (not c)) :rule hole)
-            (step t5 (cl c) :rule hole :premises (t5.t1))
+            (step t5 (cl c) :rule hole :premises (t4))
             (step t6 (cl) :rule hole :premises (t4 t5 a0 t2))
             (step slice_end (cl) :rule hole :premises (t6) :args (\"trust\"))",
             ("t6", 2),
+        ),
+        // from t7.t1, the last step of the enclosing subproof has a premise in the root proof
+        (
+            "(assume a0 a)
+            (anchor :step t7)
+            (assume t7.a0 b)
+            (assume t7.a1 c)
+            (step t7.t1 (cl (not c)) :rule hole)
+            (step t7 (cl (not c) c) :rule hole :premises (a0) :discharge (t7.a1))
+            (step slice_end (cl) :rule hole :premises (t7) :args (\"trust\"))",
+            ("t7.t1", 0),
+        ),
+        // from t8, `t7.a0` is not kept, so the index of the discharged `t7.a1` changes
+        (
+            "(assume a0 a)
+            (anchor :step t7)
+            (assume t7.a1 c)
+            (step t7.t1 (cl (not c)) :rule hole :args (\"trust\"))
+            (step t7 (cl (not c) c) :rule hole :premises (a0) :discharge (t7.a1))
+            (step t8 (cl) :rule hole :premises (t7))
+            (step slice_end (cl) :rule hole :premises (t8) :args (\"trust\"))",
+            ("t8", 1),
         ),
     ];
 
     #[test]
     fn test_slice() {
         let parser_config = parser::Config::new().parse_hole_args(true);
-        let (_, proof, _, mut pool) = parse_instance(
-            PROBLEM_STRING.into(),
-            PROOF_STRING.into(),
-            None,
+        let (_, proof, _, mut pool) = parse(
+            crate::Input {
+                problem: PROBLEM_STRING.into(),
+                proof: PROOF_STRING.into(),
+                rare_rules: None,
+            },
             parser_config,
         )
         .unwrap();
@@ -496,10 +527,12 @@ mod tests {
         assert!(slice(&proof, "a1", &mut pool, 0).is_none());
 
         for (expected, (id, d)) in PAIRS {
-            let (_, expected, _) = parse_instance_with_pool(
-                PROBLEM_STRING.into(),
-                expected.into(),
-                None,
+            let (_, expected, _) = parse_with_pool(
+                crate::Input {
+                    problem: PROBLEM_STRING.into(),
+                    proof: expected.into(),
+                    rare_rules: None,
+                },
                 parser_config,
                 &mut pool,
             )
@@ -511,5 +544,29 @@ mod tests {
                 ProofNodeForest::from_commands(slice(&proof, id, &mut pool, d).unwrap().0.commands);
             assert!(compare_forests(&expected, &actual));
         }
+    }
+
+    #[test]
+    fn test_slice_late_assume() {
+        let proof = "
+            (assume a0 a)
+            (step t0 (cl (not a) b) :rule hole)
+            (assume a1 b)
+            (step t1 (cl) :rule hole :premises (a0 t0 a1))
+        ";
+        let (problem, proof, _, mut pool) = parse(
+            crate::Input {
+                problem: PROBLEM_STRING.into(),
+                proof: proof.into(),
+                rare_rules: None,
+            },
+            parser::Config::new(),
+        )
+        .unwrap();
+
+        // `a1` comes after a step, but must still become an assertion of the sliced problem
+        let (_, asserts) = slice(&proof, "t1", &mut pool, 1).unwrap();
+        let expected: Vec<_> = problem.premises.into_iter().collect();
+        assert_eq!(asserts, expected);
     }
 }

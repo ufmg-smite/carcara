@@ -1,8 +1,11 @@
 use rapidhash::{HashMapExt, RapidHashMap};
 
 use crate::{
-    ast::{Constant, Substitution, Term},
-    checker::{error::CheckerError, rules::get_premise_term},
+    ast::{Constant, Operator, Substitution, Term, rare_rules::AttributeParameters},
+    checker::{
+        error::{CheckerError, err},
+        rules::{assert_num_args, assert_num_premises, get_premise_term},
+    },
     rare::{get_rules, rewrite_meta_terms},
 };
 
@@ -26,11 +29,9 @@ pub fn check_rare(
         let Some(rare_term) = rare_rules.rules.get(v) else {
             return Err(CheckerError::RareRuleNotFound(v.clone()));
         };
-        if rare_term.arguments.len() + 1 != args.len() {
-            return Err(CheckerError::RareNumberOfPremisesWrong(
-                rare_term.arguments.len(),
-            ));
-        }
+        // The first argument is the rule name
+        assert_num_args(args, rare_term.arguments.len() + 1)?;
+        assert_num_premises(premises, rare_term.premises.len())?;
 
         if conclusion.is_empty() || conclusion.len() > 1 {
             return Err(CheckerError::RareConclusionNumberInvalid);
@@ -42,14 +43,14 @@ pub fn check_rare(
         for arg in rare_term.arguments.iter().rev() {
             let arg_sort = rare_term.parameters.get(arg).unwrap();
             let value = arguments.next().unwrap().clone();
+            // A `rare-list` can only be given to a `:list` parameter
+            if arg_sort.attribute == AttributeParameters::None
+                && matches!(value.as_ref(), Term::Op(Operator::RareList, _))
+            {
+                return err!("parameter '{arg}' is not a list, but was given '{value}'");
+            }
             let variable = pool.add(Term::Var(arg.clone(), arg_sort.sort.clone()));
             map.insert(variable, value);
-        }
-
-        if rare_term.premises.len() != premises.len() {
-            return Err(CheckerError::RareNumberOfPremisesWrong(
-                rare_term.premises.len(),
-            ));
         }
 
         let mut rare_premises = rare_term.premises.iter();
@@ -59,7 +60,7 @@ pub fn check_rare(
             let premise = get_premise_term(premise)?;
             let rare_premise = rare_premises.next().unwrap();
             let rare_premise = subst.apply(pool, rare_premise);
-            let rare_premise = rewrite_meta_terms(pool, rare_premise, &get_rules());
+            let rare_premise = rewrite_meta_terms(pool, rare_premise, get_rules());
 
             if *premise != rare_premise {
                 return Err(CheckerError::RarePremiseAreNotEqual(
@@ -72,7 +73,7 @@ pub fn check_rare(
         let got = subst.apply(pool, &rare_term.conclusion);
         for premise in premises {
             let premise = get_premise_term(premise)?;
-            let premise_rare = rewrite_meta_terms(pool, premise.clone(), &get_rules());
+            let premise_rare = rewrite_meta_terms(pool, premise.clone(), get_rules());
             if *premise != premise_rare {
                 return Err(CheckerError::RarePremiseAreNotEqual(
                     premise.clone(),
@@ -81,7 +82,7 @@ pub fn check_rare(
             }
         }
 
-        let rule_conclusion = rewrite_meta_terms(pool, got, &get_rules());
+        let rule_conclusion = rewrite_meta_terms(pool, got, get_rules());
         if rule_conclusion != conclusion[0] {
             return Err(CheckerError::RareConclusionAreNotEqual(
                 rule_conclusion,

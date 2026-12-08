@@ -1,32 +1,29 @@
 use carcara::*;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn run_parallel_checker_test(
     problem_path: &Path,
     proof_path: &Path,
     config: (parser::Config, checker::Config),
     num_threads: usize,
-) -> CarcaraResult<()> {
-    use std::sync::Arc;
-
-    let (problem, proof, rare_rules, pool) = parser::parse_instance(
-        parser::Source::file(problem_path, &mut String::new())?,
-        parser::Source::file(proof_path, &mut String::new())?,
-        None,
+) -> CarcaraResult<Status> {
+    let (problem, proof, rare_rules, pool) = parser::parse(
+        carcara::Input {
+            problem: parser::Source::file(problem_path, &mut String::new())?,
+            proof: parser::Source::file(proof_path, &mut String::new())?,
+            rare_rules: None,
+        },
         config.0,
     )?;
 
-    let (scheduler, schedule_context_usage) = checker::Scheduler::new(num_threads, &proof);
-    let mut checker = checker::ParallelProofChecker::new(
-        Arc::new(pool),
-        config.1,
-        &problem.prelude,
-        &schedule_context_usage,
-        128 * 1024 * 1024,
-        rare_rules,
-    );
-    checker.check(&problem, &proof, &scheduler)?;
-    Ok(())
+    let mut checker =
+        checker::ParallelChecker::new(std::sync::Arc::new(pool), &rare_rules, config.1);
+    checker.check(
+        &problem,
+        &proof,
+        num_threads.try_into().unwrap(),
+        Some(128 * 1024 * 1024),
+    )
 }
 
 fn run_test(
@@ -34,15 +31,18 @@ fn run_test(
     proof_path: &Path,
     config: (parser::Config, checker::Config),
 ) -> CarcaraResult<()> {
-    let (problem, proof, rare_rules, mut pool) = parser::parse_instance(
-        parser::Source::file(problem_path, &mut String::new())?,
-        parser::Source::file(proof_path, &mut String::new())?,
-        None,
+    let (problem, proof, rare_rules, mut pool) = parser::parse(
+        carcara::Input {
+            problem: parser::Source::file(problem_path, &mut String::new())?,
+            proof: parser::Source::file(proof_path, &mut String::new())?,
+            rare_rules: None,
+        },
         config.0,
     )?;
 
     // First, we check the proof normally
-    checker::ProofChecker::new(&mut pool, &rare_rules, config.1.clone()).check(&problem, &proof)?;
+    let status =
+        checker::Checker::new(&mut pool, &rare_rules, config.1.clone()).check(&problem, &proof)?;
 
     // Then we elaborate it
     let elab_config = elaborator::Config::new().uncrowd_rotation(true);
@@ -56,7 +56,7 @@ fn run_test(
     };
 
     // After that, we check the elaborated proof to make sure it is valid
-    checker::ProofChecker::new(&mut pool, &rare_rules, config.1.clone().elaborated(true))
+    checker::Checker::new(&mut pool, &rare_rules, config.1.clone().elaborated(true))
         .check(&problem, &elaborated)?;
 
     // Finally, we elaborate the already elaborated proof, to make sure the elaboration is
@@ -68,16 +68,22 @@ fn run_test(
         "elaboration was not idempotent!"
     );
 
-    // We also test the parallel checker, with different values for the number of threads
-    run_parallel_checker_test(problem_path, proof_path, config.clone(), 1)?;
-    run_parallel_checker_test(problem_path, proof_path, config.clone(), 4)?;
-    run_parallel_checker_test(problem_path, proof_path, config, 16)?;
+    // We also test the parallel checker, with different values for the number of threads, and make
+    // sure it agrees with the sequential checker
+    for num_threads in [1, 4, 16] {
+        let parallel_status =
+            run_parallel_checker_test(problem_path, proof_path, config.clone(), num_threads)?;
+        assert_eq!(
+            parallel_status, status,
+            "parallel checker with {num_threads} threads disagrees with the sequential checker"
+        );
+    }
 
     Ok(())
 }
 
-fn test_file(proof_path: &str) {
-    let config = if proof_path.ends_with(".cvc5.alethe") {
+fn test_file(proof_path: &Path) {
+    let config = if proof_path.to_str().unwrap().ends_with(".cvc5.alethe") {
         let parsing = parser::Config::new().expand_lets(true);
         let checking = checker::Config::new().allowed_rules(["all_simplify", "rare_rewrite"]);
         (parsing, checking)
@@ -85,15 +91,14 @@ fn test_file(proof_path: &str) {
         (parser::Config::new(), checker::Config::new())
     };
 
-    let proof_path = PathBuf::from(proof_path);
     let problem_path = {
-        let mut path = proof_path.clone();
+        let mut path = proof_path.to_path_buf();
         while path.extension().unwrap() != "smt_in" && path.extension().unwrap() != "smt2" {
             path.set_extension("");
         }
         path
     };
-    if let Err(e) = run_test(&problem_path, &proof_path, config) {
+    if let Err(e) = run_test(&problem_path, proof_path, config) {
         // Error messages are sometimes pretty big, so printing them fully can be very bad for
         // performance
         let short_message = match e {
@@ -107,7 +112,7 @@ fn test_file(proof_path: &str) {
         };
         panic!(
             "\"{}\" returned error: {}",
-            &proof_path.to_str().unwrap(),
+            proof_path.display(),
             short_message
         )
     }
@@ -115,12 +120,12 @@ fn test_file(proof_path: &str) {
 
 #[test_generator::from_dir(path = "benchmarks/small")]
 #[allow(dead_code)]
-fn small(proof_path: &str) {
+fn small(proof_path: &Path) {
     test_file(proof_path)
 }
 
 #[test_generator::from_dir(path = "benchmarks/full", ignore)]
 #[allow(dead_code)]
-fn full(proof_path: &str) {
+fn full(proof_path: &Path) {
     test_file(proof_path)
 }

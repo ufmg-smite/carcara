@@ -25,12 +25,12 @@ for example:
 ```
 carcara check example.smt2.alethe --allowed-rules foo bar
 ```
-With this option, Carcara will ignore steps that use any of the given rules, and will consider them
-holes in the proof.
+With this option, Carcara will skip steps that use any of the given rules. These steps are not
+considered holes, so a proof that uses allowed rules may still be reported as `valid`.
 
 By default, Carcara returns a checking error when encountering a rule it does not recognize.
 If instead you want to ignore all such rules, you can use the `--ignore-unknown-rules`/`-i` flag.
-If a proof uses a rule that is allowed by either `--ignore-unknown-rules` or `--allowed-rules`, it
+Unlike `--allowed-rules`, if a proof uses a rule that is ignored by `--ignore-unknown-rules`, it
 will be reported as `holey`.
 
 ## The `lia_generic` rule
@@ -42,6 +42,8 @@ elaboration chapter](elaboration.md).
 
 ## Parallel checking
 Using the `--num-threads`/`-u` option, you can control how many concurrent threads Carcara will use
-to check the proof. If the given value is greater than 1, Carcara will split the proof steps among
-that many worker threads, and check them in parallel. Note that proof parsing, which is oftentimes a
-bottleneck in Carcara, will still be sequential.
+to check the proof. If the given value is greater than 1, Carcara will check the proof's top-level
+commands in parallel, distributing them between that many worker threads (commands inside a
+subproof are checked together, as a single unit). Each worker uses its own private pool of terms
+that shares the parsed terms with the other workers, so no synchronization is needed between them.
+Note that proof parsing, which is oftentimes a bottleneck in Carcara, will still be sequential.

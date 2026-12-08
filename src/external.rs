@@ -1,10 +1,8 @@
 use crate::{
     CarcaraResult, Status,
     ast::{
-        Binder, Operator, Polyeq, ProblemPrelude, ProofCommand, ProofNode, ProofNodeForest, Rc,
-        StepNode, SubproofNode, Term, build_term, match_term,
-        pool::{PrimitivePool, TermPool},
-        printer,
+        Operator, Polyeq, ProblemPrelude, ProofCommand, ProofNode, ProofNodeForest, Rc, StepNode,
+        SubproofNode, Term, build_term, match_term, pool::Pool, printer,
     },
     checker,
     elaborator::{IdHelper, Mutate},
@@ -13,13 +11,14 @@ use crate::{
 use std::{
     borrow::ToOwned,
     collections::{HashMap, HashSet},
-    convert::Infallible,
+    ffi::OsStr,
     fmt, fs,
     io::{self, BufRead, Write},
     path::Path,
-    process::{Command, Output, Stdio},
+    process::{Command, ExitStatus, Output, Stdio},
     str::FromStr,
 };
+use tempfile::{NamedTempFile, TempPath};
 use thiserror::Error;
 
 #[derive(Debug, Clone)]
@@ -46,32 +45,32 @@ impl fmt::Display for ExternalTool {
 }
 
 impl FromStr for ExternalTool {
-    type Err = Infallible;
+    type Err = &'static str;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(Self::new(s))
+        let mut iter = s.split_whitespace();
+        let command = iter
+            .next()
+            .ok_or("external tool command is empty")?
+            .to_owned();
+        let args = iter.map(ToOwned::to_owned).collect();
+        Ok(Self { command, args })
     }
 }
 
 impl ExternalTool {
-    pub fn new(s: &str) -> Self {
-        let mut iter = s.split_whitespace();
-        let command = iter.next().unwrap().to_owned();
-        let args = iter.map(ToOwned::to_owned).collect();
-        Self { command, args }
-    }
-
     pub fn call(&self, stdin: &[u8]) -> Result<Output, ExternalError> {
-        self.call_with_extra_args([], stdin)
+        self.call_with_extra_args::<_, &OsStr>([], stdin)
     }
 
-    pub fn call_with_extra_args<'a>(
-        &'a self,
-        extra_args: impl IntoIterator<Item = &'a str>,
+    pub fn call_with_extra_args<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(
+        &self,
+        extra_args: I,
         stdin: &[u8],
     ) -> Result<Output, ExternalError> {
         let mut process = Command::new(&self.command)
-            .args(self.args.iter().map(String::as_str).chain(extra_args))
+            .args(&self.args)
+            .args(extra_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -95,11 +94,17 @@ impl ExternalTool {
 
 #[derive(Debug, Error)]
 pub enum ExternalError {
+    #[error("failed to create a temporary file")]
+    FailedCreateTempFile(io::Error),
+
+    #[error("failed to write to a temporary file")]
+    FailedWriteToTempFile(io::Error),
+
     #[error("failed to spawn external tool process")]
     FailedSpawn(io::Error),
 
-    #[error("failed to open external tool stdin")]
-    FailedOpenStdin(io::Error),
+    #[error("failed to read external tool output file")]
+    FailedReadOutput(io::Error),
 
     #[error("failed to write to external tool stdin")]
     FailedWriteToStdin(io::Error),
@@ -116,30 +121,36 @@ pub enum ExternalError {
     #[error("external tool timed out")]
     Timeout,
 
+    #[error("external tool exited unsuccessfully ({0})")]
+    FailedExit(ExitStatus),
+
+    #[error("external checker '{0}' did not validate step")]
+    StepNotValidated(ExternalTool),
+
     #[error("error in inner proof: {0}")]
     InnerProofError(Box<crate::Error>),
 
     #[error("proof returned by external tool is holey")]
     InnerProofHoley,
-
-    #[error("couldn't check lemma: '{0}'")]
-    LemmaNotChecked(Rc<Term>),
 }
 
-pub fn get_problem_string<'a, I: IntoIterator<Item = &'a Rc<Term>>>(
-    pool: &mut PrimitivePool,
-    prelude: &ProblemPrelude,
-    assertions: I,
-) -> String {
+pub fn get_problem_string(prelude: &ProblemPrelude, assertions: &[Rc<Term>]) -> String {
     use std::fmt::Write;
 
     let mut problem = String::new();
     writeln!(&mut problem, "(set-option :produce-proofs true)").unwrap();
     write!(&mut problem, "{}", prelude).unwrap();
 
-    let mut bytes = Vec::new();
-    printer::write_asserts(pool, prelude, &mut bytes, assertions, false).unwrap();
-    write!(&mut problem, "{}", String::from_utf8(bytes).unwrap()).unwrap();
+    let options = printer::DisplayOptions::new()
+        .use_sharing(false)
+        .sharing_prefix("p_".into())
+        .smt_lib_strict(true);
+    write!(
+        &mut problem,
+        "{}",
+        printer::display_asserts(assertions, options)
+    )
+    .unwrap();
     writeln!(&mut problem, "(check-sat)").unwrap();
     writeln!(&mut problem, "(get-proof)").unwrap();
     writeln!(&mut problem, "(exit)").unwrap();
@@ -148,7 +159,7 @@ pub fn get_problem_string<'a, I: IntoIterator<Item = &'a Rc<Term>>>(
 }
 
 pub fn parse_and_check_solver_proof(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     problem: &str,
     proof: &str,
 ) -> CarcaraResult<(Vec<ProofCommand>, Status)> {
@@ -156,17 +167,19 @@ pub fn parse_and_check_solver_proof(
         .expand_lets(true)
         .allow_int_real_subtyping(true);
 
-    let problem = parser::Source::new(Path::new("<problem sent to external tool>"), problem);
-    let proof = parser::Source::new(Path::new("<proof from external tool>"), proof);
-    let (problem, proof, rules) =
-        parser::parse_instance_with_pool(problem, proof, None, config, pool)?;
+    let input = crate::Input {
+        problem: parser::Source::new(Path::new("<problem sent to external tool>"), problem),
+        proof: parser::Source::new(Path::new("<proof from external tool>"), proof),
+        rare_rules: None,
+    };
+    let (problem, proof, rules) = parser::parse_with_pool(input, config, pool)?;
     let config = checker::Config::new().ignore_unknown_rules(true);
-    let res = checker::ProofChecker::new(pool, &rules, config).check(&problem, &proof)?;
+    let res = checker::Checker::new(pool, &rules, config).check(&problem, &proof)?;
     Ok((proof.commands, res))
 }
 
 pub fn get_solver_proof(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     problem: String,
     solver: &ExternalTool,
 ) -> Result<(Vec<ProofCommand>, Status), ExternalError> {
@@ -211,7 +224,7 @@ pub fn gen_dimacs<'a>(
     sat_clause_to_lemma: &mut HashMap<Vec<i32>, Rc<Term>>,
     term_to_var: &mut HashMap<&'a Rc<Term>, i32>,
     mark_lemmas: bool,
-) -> String {
+) -> Result<TempPath, ExternalError> {
     use std::fmt::Write;
 
     let mut clauses: String = "".to_owned();
@@ -244,18 +257,20 @@ pub fn gen_dimacs<'a>(
         }
         writeln!(&mut clauses, "0").unwrap();
     }
-    let mut dimacs = String::new();
-    writeln!(&mut dimacs, "p cnf {} {}", max_var, premise_clauses.len()).unwrap();
-    write!(&mut dimacs, "{}", clauses).unwrap();
-    let cnf_path = "proof.cnf".to_owned();
-    log::info!("[sat_refutation check] Print CNF {}", cnf_path);
-    write!(fs::File::create(cnf_path.clone()).unwrap(), "{}", dimacs).unwrap();
 
-    cnf_path
+    let mut cnf_file =
+        NamedTempFile::with_suffix("-proof.cnf").map_err(ExternalError::FailedCreateTempFile)?;
+    writeln!(cnf_file, "p cnf {} {}", max_var, premise_clauses.len())
+        .map_err(ExternalError::FailedWriteToTempFile)?;
+    write!(cnf_file, "{}", clauses).map_err(ExternalError::FailedWriteToTempFile)?;
+
+    let path = cnf_file.into_temp_path();
+    log::info!("[sat_refutation check] Print CNF {}", path.display());
+    Ok(path)
 }
 
 pub fn collect_premise_clauses(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     premise_steps: &Vec<&ProofCommand>,
     lemmas_to_th_ids: &mut HashMap<Rc<Term>, String>,
     lemmas_to_step_ids: &mut HashMap<Rc<Term>, String>,
@@ -263,7 +278,6 @@ pub fn collect_premise_clauses(
     choice_terms: &mut HashSet<Rc<Term>>,
 ) -> Vec<Vec<Rc<Term>>> {
     let mut premise_clauses: Vec<Vec<_>> = Vec::new();
-    let mut _or_lits: Vec<Rc<Term>> = Vec::new();
     premise_steps.iter().for_each(|p| {
         match p {
             ProofCommand::Step(step) => {
@@ -272,12 +286,11 @@ pub fn collect_premise_clauses(
                 // unities. If they are not singleton clauses, we add the
                 // whole clause as a clause
                 if step.rule == "hole" {
-                    let th_id = if step.args.len() == 2
-                        && step.args[0].as_string().unwrap() == "THEORY_LEMMA"
-                    {
-                        step.args[1].as_string().unwrap()
-                    } else {
-                        "none".to_owned()
+                    let th_id = match step.args.as_slice() {
+                        [kind, id] if kind.as_string().as_deref() == Some("THEORY_LEMMA") => {
+                            id.as_string().unwrap_or_else(|| "none".to_owned())
+                        }
+                        _ => "none".to_owned(),
                     };
                     let lemma_opt = match &step.clause[..] {
                         [term] => match term.as_ref() {
@@ -349,7 +362,7 @@ pub fn collect_premise_clauses(
     });
     premise_clauses.iter().for_each(|c| {
         c.iter().for_each(|l| {
-            let choices_l = pool.collect_binders(l, Binder::Choice);
+            let choices_l = pool.choice_subterms(l);
             choices_l.iter().for_each(|l_cs| {
                 choice_terms.insert(l_cs.clone());
             });
@@ -362,19 +375,31 @@ pub fn collect_premise_clauses(
     premise_clauses
 }
 
-pub fn get_core_lemmas(
-    cnf_path: &str,
-    sat_clause_to_lemma: &HashMap<Vec<i32>, Rc<Term>>,
+pub fn get_core_and_lrat_files(
+    cnf_path: &Path,
     cadical: &ExternalTool,
     drat_trim: &ExternalTool,
-) -> Result<Vec<Vec<Rc<Term>>>, ExternalError> {
+) -> Result<(TempPath, TempPath), ExternalError> {
     // not gonna pass input via stdin because in that case
     // CaDiCaL gets confused with receiving the name of the
     // proof file as an argument. If we could get the proof in
     // stdout then there would be no need to write a CNF file nor a DRAT file
-    let output = cadical.call_with_extra_args([cnf_path, "proof.drat", "--no-binary"], &[])?;
+    let drat_path = NamedTempFile::with_suffix("-proof.drat")
+        .map_err(ExternalError::FailedCreateTempFile)?
+        .into_temp_path();
+    let output = cadical.call_with_extra_args(
+        [
+            cnf_path.as_os_str(),
+            drat_path.as_os_str(),
+            OsStr::new("--no-binary"),
+        ],
+        &[],
+    )?;
 
-    log::info!("[get_core_lemmas] Checking CNF {} with CaDiCaL", cnf_path);
+    log::info!(
+        "[get_core_and_lrat_files] Checking CNF {} with CaDiCaL",
+        cnf_path.display()
+    );
 
     // CaDiCaL's exit code when successful is 10/20 (for
     // sat/unsat), so this will not lead to a successful
@@ -387,15 +412,22 @@ pub fn get_core_lemmas(
     } else {
         return Err(ExternalError::InvalidOutput);
     }
+
+    let core_path = NamedTempFile::with_suffix("-proof.core")
+        .map_err(ExternalError::FailedCreateTempFile)?
+        .into_temp_path();
+    let lrat_path = NamedTempFile::with_suffix("-proof.lrat")
+        .map_err(ExternalError::FailedCreateTempFile)?
+        .into_temp_path();
     // pass cnf + proof to drat-trim
     let drat_trim_output = drat_trim.call_with_extra_args(
         [
-            cnf_path,
-            "proof.drat",
-            "-c",
-            "proof.core",
-            "-L",
-            "proof.lrat",
+            cnf_path.as_os_str(),
+            drat_path.as_os_str(),
+            OsStr::new("-c"),
+            core_path.as_os_str(),
+            OsStr::new("-L"),
+            lrat_path.as_os_str(),
         ],
         &[],
     )?;
@@ -404,9 +436,16 @@ pub fn get_core_lemmas(
         return Err(ExternalError::OutputNotUnsat);
     }
 
+    Ok((core_path, lrat_path))
+}
+
+pub fn parse_core_lemmas(
+    core_path: &Path,
+    sat_clause_to_lemma: &HashMap<Vec<i32>, Rc<Term>>,
+) -> Result<Vec<Vec<Rc<Term>>>, ExternalError> {
     let mut core_lemmas: Vec<Vec<Rc<Term>>> = Vec::new();
-    fs::read_to_string("proof.core")
-        .unwrap() // panic on possible file-reading errors
+    fs::read_to_string(core_path)
+        .map_err(ExternalError::FailedReadOutput)?
         .lines() // split the string into an iterator of string slices
         .skip(1)
         .for_each(|l| {
@@ -424,7 +463,7 @@ pub fn get_core_lemmas(
                 core_lemmas.push(lemma_lits.to_vec().clone());
             }
         });
-    log::info!("[get_core_lemmas] {} lemmas in core", core_lemmas.len());
+    log::info!("[parse_core_lemmas] {} lemmas in core", core_lemmas.len());
     Ok(core_lemmas)
 }
 
@@ -452,7 +491,7 @@ fn increase_subproof_depth(proof: Rc<ProofNode>, delta: usize, prefix: &str) -> 
 }
 
 pub fn insert_solver_proof(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     commands: Vec<ProofCommand>,
     conclusion: &[Rc<Term>],
     root_id: &str,

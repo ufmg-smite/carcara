@@ -1,10 +1,11 @@
 use super::{RuleArgs, RuleResult, assert_clause_len, assert_eq, assert_num_args};
 use crate::{
-    ast::*,
-    checker::error::{CheckerError, LinearArithmeticError},
+    ast::{pool::Pool, *},
+    checker::error::{CheckerError, err, rassert},
 };
 use indexmap::{IndexMap, map::Entry};
 use rug::{Integer, Rational, ops::NegAssign};
+use std::fmt;
 
 pub fn la_rw_eq(RuleArgs { conclusion, .. }: RuleArgs) -> RuleResult {
     assert_clause_len(conclusion, 1)?;
@@ -44,12 +45,13 @@ fn negate_disequality(term: &Rc<Term>) -> Result<(Operator, LinearComb, LinearCo
         None
     }
 
-    let (op, args) =
-        inner(term).ok_or_else(|| LinearArithmeticError::InvalidDisequalityOp(term.clone()))?;
+    let Some((op, args)) = inner(term) else {
+        return err!("term '{term}' is not a valid disequality operation");
+    };
 
     match args {
         [a, b] => Ok((op, LinearComb::from_term(a), LinearComb::from_term(b))),
-        _ => Err(LinearArithmeticError::TooManyArgsInDisequality(term.clone()).into()),
+        _ => err!("too many arguments in disequality '{term}'"),
     }
 }
 
@@ -198,18 +200,20 @@ impl LinearComb {
     }
 }
 
-fn strengthen(op: Operator, disequality: &mut LinearComb, a: &Rational) -> Operator {
-    // Multiplications are expensive, so we avoid them if we can
-    let is_integer = if *a == 0 {
-        true
-    } else if *a == 1 {
-        disequality.1.is_integer()
-    } else {
-        (disequality.1.clone() * a).is_integer()
-    };
+fn strengthen(pool: &Pool, op: Operator, disequality: &mut LinearComb) -> Operator {
+    // The strengthening rules are only applied if all variables are integer sorted. The
+    // specification assumes that the coefficients are also integers in this case, but with Int/Real
+    // subtyping that might not be the case, so we also check that
+    let is_integral = disequality
+        .0
+        .iter()
+        .all(|(var, coeff)| coeff.is_integer() && *pool.sort(var) == Sort::Int);
+    if !is_integral {
+        return op;
+    }
 
     match op {
-        Operator::GreaterEq if is_integer => op,
+        Operator::GreaterEq if disequality.1.is_integer() => op,
 
         // In some cases, when the disequality is over integers, we can make the strengthening
         // rules even stronger. Consider for instance the following example:
@@ -238,14 +242,14 @@ fn strengthen(op: Operator, disequality: &mut LinearComb, a: &Rational) -> Opera
         // all coefficients will continue being integers after the division. This strengthening is
         // still valid because, since the variables are integers, the result of their linear
         // combination will always be a multiple of their GCD.
-        Operator::GreaterThan if is_integer => {
+        Operator::GreaterThan => {
             // Instead of dividing and then multiplying back, we just multiply the "+ 1"
             // that is added by the strengthening rule
             disequality.1.floor_mut();
             disequality.1 += disequality.coefficients_gcd();
             Operator::GreaterEq
         }
-        Operator::GreaterThan | Operator::GreaterEq => {
+        Operator::GreaterEq => {
             disequality.1.floor_mut();
             disequality.1 += 1;
             Operator::GreaterEq
@@ -256,6 +260,7 @@ fn strengthen(op: Operator, disequality: &mut LinearComb, a: &Rational) -> Opera
 }
 
 fn process_disequality(
+    pool: &Pool,
     (acc_op, acc): (Operator, LinearComb),
     (phi, arg): (&Rc<Term>, Option<Rational>),
     coeff_trace: &mut Option<Vec<Rational>>,
@@ -281,16 +286,12 @@ fn process_disequality(
     let arg = match arg {
         Some(a) => a,
         None => {
-            rassert!(
-                disequality.0.len() == 1,
-                CheckerError::Explanation("disequality not unit".to_owned())
-            );
+            rassert!(disequality.0.len() == 1, "disequality not unit");
             let (var, coeff_1) = disequality.0.iter().next().unwrap();
             assert!(!coeff_1.is_zero()); // TODO
-            let coeff_2 = acc
-                .0
-                .get(var)
-                .ok_or(CheckerError::Explanation("coeff not found".to_owned()))?;
+            let Some(coeff_2) = acc.0.get(var) else {
+                return err!("coeff not found");
+            };
             let inferred = -coeff_2.clone() / coeff_1;
             if let Some(trace) = coeff_trace {
                 trace.push(inferred.clone());
@@ -299,36 +300,49 @@ fn process_disequality(
         }
     };
 
-    // Step 4: Apply strengthening rules
-    let op = strengthen(op, &mut disequality, &arg);
+    // Step 4: Apply strengthening rules.
+    op = strengthen(pool, op, &mut disequality);
 
-    // Step 5: Multiply disequality by a
+    // Step 5: Multiply disequality by a. If a is zero, we must also weaken `>` into `>=`
     let arg = match op {
         Operator::Equals => arg,
         _ => arg.abs(),
     };
+    if op == Operator::GreaterThan && arg.is_zero() {
+        op = Operator::GreaterEq;
+    }
     disequality.mul(&arg);
 
-    // let (op, diseq) = item?;
     let new_acc = acc.add(disequality);
     let new_op = match (acc_op, op) {
-        (_, Operator::GreaterEq) => Operator::GreaterEq,
-        (Operator::Equals, Operator::GreaterThan) => Operator::GreaterThan,
-        _ => acc_op,
+        (Operator::GreaterThan, _) | (_, Operator::GreaterThan) => Operator::GreaterThan,
+        (Operator::GreaterEq, _) | (_, Operator::GreaterEq) => Operator::GreaterEq,
+        _ => Operator::Equals,
     };
     Ok((new_op, new_acc))
 }
 
 pub fn la_generic(rule_args: RuleArgs) -> RuleResult {
     assert_num_args(rule_args.args, rule_args.conclusion.len())?;
-    la_generic_partial(rule_args.conclusion, rule_args.args, &mut None)
+    la_generic_partial(
+        rule_args.pool,
+        rule_args.conclusion,
+        rule_args.args,
+        &mut None,
+    )
 }
 
 pub fn bounded_farkas(rule_args: RuleArgs) -> RuleResult {
-    la_generic_partial(rule_args.conclusion, rule_args.args, &mut None)
+    la_generic_partial(
+        rule_args.pool,
+        rule_args.conclusion,
+        rule_args.args,
+        &mut None,
+    )
 }
 
 pub fn la_generic_partial(
+    pool: &Pool,
     conclusion: &[Rc<Term>],
     args: &[Rc<Term>],
     coeff_trace: &mut Option<Vec<Rational>>,
@@ -346,7 +360,7 @@ pub fn la_generic_partial(
         .iter()
         .zip(args)
         .try_fold((Operator::Equals, LinearComb::new()), |acc, diseq| {
-            process_disequality(acc, diseq, coeff_trace)
+            process_disequality(pool, acc, diseq, coeff_trace)
         })?;
 
     let LinearComb(left_side, right_side): &LinearComb = &final_disequality;
@@ -368,9 +382,9 @@ pub fn la_generic_partial(
     if left_side.is_empty() && !is_disequality_true {
         Ok(())
     } else {
-        Err(
-            LinearArithmeticError::DisequalityIsNotContradiction(op, Box::new(final_disequality))
-                .into(),
+        err!(
+            "final disequality is not contradictory: '{}'",
+            DisplayLinearComb(&op, &final_disequality),
         )
     }
 }
@@ -392,7 +406,7 @@ pub fn la_totality(RuleArgs { conclusion, .. }: RuleArgs) -> RuleResult {
 fn assert_less_than(a: &Rc<Term>, b: &Rc<Term>) -> RuleResult {
     rassert!(
         a.as_signed_number_err()? < b.as_signed_number_err()?,
-        LinearArithmeticError::ExpectedLessThan(a.clone(), b.clone())
+        "expected term '{a}' to be less than term '{b}'",
     );
     Ok(())
 }
@@ -400,7 +414,7 @@ fn assert_less_than(a: &Rc<Term>, b: &Rc<Term>) -> RuleResult {
 fn assert_less_eq(a: &Rc<Term>, b: &Rc<Term>) -> RuleResult {
     rassert!(
         a.as_signed_number_err()? <= b.as_signed_number_err()?,
-        LinearArithmeticError::ExpectedLessEq(a.clone(), b.clone())
+        "expected term '{a}' to be less than or equal to term '{b}'",
     );
     Ok(())
 }
@@ -446,7 +460,7 @@ pub fn la_tautology(RuleArgs { conclusion, .. }: RuleArgs) -> RuleResult {
             assert_eq(s_1, s_2)?;
             assert_less_than(d_1, d_2)
         } else {
-            Err(LinearArithmeticError::NotValidTautologyCase(conclusion[0].clone()).into())
+            err!("term '{}' doesn't match any tautology case", conclusion[0])
         }
     } else {
         // If the conclusion is of the first form, we apply steps 1 through 3 from `la_generic`
@@ -472,8 +486,40 @@ pub fn la_tautology(RuleArgs { conclusion, .. }: RuleArgs) -> RuleResult {
             && (disequality.1 > 0 || op == Operator::GreaterThan && disequality.1 == 0);
         rassert!(
             is_disequality_true,
-            LinearArithmeticError::DisequalityIsNotTautology(op, Box::new(disequality)),
+            "final disequality is not tautological: '{}'",
+            DisplayLinearComb(&op, &disequality),
         );
         Ok(())
+    }
+}
+
+/// A wrapper struct that implements `fmt::Display` for linear combinations.
+struct DisplayLinearComb<'a>(&'a Operator, &'a LinearComb);
+
+impl fmt::Display for DisplayLinearComb<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        fn write_var(f: &mut fmt::Formatter, (var, coeff): (&Rc<Term>, &Rational)) -> fmt::Result {
+            if *coeff == 1i32 {
+                write!(f, "{}", var)
+            } else {
+                write!(f, "(* {:?} {})", coeff.to_f64(), var)
+            }
+        }
+
+        let DisplayLinearComb(op, LinearComb(vars, constant)) = self;
+        write!(f, "({} ", op)?;
+        match vars.len() {
+            0 => write!(f, "0.0"),
+            1 => write_var(f, vars.iter().next().unwrap()),
+            _ => {
+                write!(f, "(+")?;
+                for var in vars {
+                    write!(f, " ")?;
+                    write_var(f, var)?;
+                }
+                write!(f, ")")
+            }
+        }?;
+        write!(f, " {:?})", constant.to_f64())
     }
 }

@@ -31,19 +31,19 @@ fn cong() {
             (step t3 (cl (= (= a c) (= b d))) :rule cong :premises (t3.t1 t3.t2))",
         }
         "Congruence between identical terms" {
-            "(step t2 (cl (= a b)) :rule hole)
+            "(step t2 (cl (= a a)) :rule hole)
             (step t1 (cl (= (f a) (f a))) :rule cong :premises (t2))"
             ->
-            "(step t2 (cl (= a b)) :rule hole)
+            "(step t2 (cl (= a a)) :rule hole)
             (step t1 (cl (= (f a) (f a))) :rule refl)",
         }
         "Congruence between symmetric equalities" {
             "(step t2 (cl (= a b)) :rule hole)
-            (step t3 (cl (= c d)) :rule hole)
+            (step t3 (cl (= b a)) :rule hole)
             (step t1 (cl (= (= a b) (= b a))) :rule cong :premises (t2 t3))"
             ->
             "(step t2 (cl (= a b)) :rule hole)
-            (step t3 (cl (= c d)) :rule hole)
+            (step t3 (cl (= b a)) :rule hole)
             (step t1 (cl (= (= a b) (= b a))) :rule eq_symmetric)",
         }
         "Equality may be flipped" {
@@ -53,9 +53,9 @@ fn cong() {
             ->
             "(step t2 (cl (= b c)) :rule hole)
             (step t3 (cl (= a d)) :rule hole)
-            (step t1.t1 (cl (= (= a b) (= b a))) :rule eq_symmetric)
-            (step t1.t2 (cl (= (= b a) (= c d))) :rule cong :premises (t2 t3))
-            (step t1 (cl (= (= a b) (= c d))) :rule trans :premises (t1.t1 t1.t2))",
+            (step t1.t2 (cl (= (= a b) (= d c))) :rule cong :premises (t3 t2))
+            (step t1.t1 (cl (= (= d c) (= c d))) :rule eq_symmetric)
+            (step t1 (cl (= (= a b) (= c d))) :rule trans :premises (t1.t2 t1.t1))",
 
             "(step t2 (cl (= a d)) :rule hole)
             (step t3 (cl (= b c)) :rule hole)

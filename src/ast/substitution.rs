@@ -1,6 +1,6 @@
 //! Algorithms for creating and applying capture-avoiding substitutions over terms.
 
-use super::{BindingList, MatchCase, MatchPattern, Rc, Sort, Term, pool::TermPool};
+use super::{BindingList, MatchCase, MatchPattern, Rc, Sort, Term, pool::Pool};
 use crate::utils::{HashMapStack, MultiSet};
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use thiserror::Error;
@@ -54,6 +54,10 @@ pub struct Substitution {
     /// substitution, so it should be empty otherwise.
     renaming_shadow: MultiSet<String>,
 
+    /// Whether the substitution is idempotent, that is, whether no variable in the left-hand side
+    /// of the substitution appears as a free variable in its right-hand side.
+    is_idempotent: Option<bool>,
+
     cache: HashMapStack<Rc<Term>, Rc<Term>>,
 }
 
@@ -66,12 +70,13 @@ impl Substitution {
             should_be_renamed: None,
             renaming_shadow: MultiSet::new(),
             cache: HashMapStack::new(),
+            is_idempotent: Some(true),
         }
     }
 
     /// Constructs a singleton substitution mapping `x` to `t`. This returns an error if the sorts
     /// of the given terms are not the same.
-    pub fn single(pool: &mut dyn TermPool, x: Rc<Term>, t: Rc<Term>) -> SubstitutionResult<Self> {
+    pub fn single(pool: &mut Pool, x: Rc<Term>, t: Rc<Term>) -> SubstitutionResult<Self> {
         let mut this = Self::empty();
         this.insert(pool, x, t)?;
         Ok(this)
@@ -79,10 +84,7 @@ impl Substitution {
 
     /// Constructs a new substitution from an arbitrary mapping of terms to other terms. This
     /// returns an error if any term is mapped to a term of a different sort.
-    pub fn new(
-        pool: &mut dyn TermPool,
-        map: RapidHashMap<Rc<Term>, Rc<Term>>,
-    ) -> SubstitutionResult<Self> {
+    pub fn new(pool: &mut Pool, map: RapidHashMap<Rc<Term>, Rc<Term>>) -> SubstitutionResult<Self> {
         for (k, v) in &map {
             if !pool.sort(k).is_compatible(&pool.sort(v)) {
                 return Err(SubstitutionError::DifferentSorts(k.clone(), v.clone()));
@@ -95,12 +97,27 @@ impl Substitution {
             should_be_renamed: None,
             renaming_shadow: MultiSet::new(),
             cache: HashMapStack::new(),
+            is_idempotent: None,
         })
     }
 
     /// Returns `true` if the substitution is empty.
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+
+    /// Returns `true` if the substitution is idempotent.
+    pub fn is_idempotent(&mut self, pool: &mut Pool) -> bool {
+        if let Some(cached) = self.is_idempotent {
+            return cached;
+        }
+        let overlap = self.map.iter().any(|(_, t)| {
+            pool.free_vars(t)
+                .iter()
+                .any(|x| self.map.get(x).is_some_and(|t| x != t))
+        });
+        self.is_idempotent = Some(!overlap);
+        !overlap
     }
 
     /// Returns `true` if all the mappings in the substitution have been shadowed by a binder.
@@ -120,7 +137,7 @@ impl Substitution {
     /// the sorts of the given terms are not the same.
     pub(crate) fn insert(
         &mut self,
-        pool: &mut dyn TermPool,
+        pool: &mut Pool,
         x: Rc<Term>,
         t: Rc<Term>,
     ) -> SubstitutionResult<()> {
@@ -128,12 +145,15 @@ impl Substitution {
             return Err(SubstitutionError::DifferentSorts(x, t));
         }
 
+        // We invalidate the cached `is_idempotent` value, so it must be computed again later.
+        self.is_idempotent = None;
+
         // Introducing new mappings may invalidate previously defined cache entries. In particular,
         // if a term contains `x` as a free variable, the result of applying the substitution to
         // it may be different after adding the `x -> t` mapping, so we remove these cache entries.
         // Additionally, any term that is itself a free variable of `t` should also be removed,
         // since it might need to be renamed.
-        let t_free_vars = pool.free_vars(&t).into_owned();
+        let t_free_vars = pool.free_vars(&t).clone();
         self.cache
             .retain_top(|k, _| !pool.free_vars(k).contains(&x) && !t_free_vars.contains(k));
 
@@ -162,6 +182,7 @@ impl Substitution {
         let was_present = self.map.remove(x).is_some();
         if was_present {
             self.should_be_renamed = None;
+            self.is_idempotent = None;
             self.cache.clear();
         }
     }
@@ -173,7 +194,7 @@ impl Substitution {
 
     /// Computes which binder variables will need to be renamed, and stores the result in
     /// `self.should_be_renamed`.
-    fn compute_should_be_renamed(&mut self, pool: &mut dyn TermPool) {
+    fn compute_should_be_renamed(&mut self, pool: &mut Pool) {
         if self.should_be_renamed.is_some() {
             return;
         }
@@ -208,7 +229,7 @@ impl Substitution {
     }
 
     /// Applies the substitution to `term`, and returns the result as a new term.
-    pub fn apply(&mut self, pool: &mut dyn TermPool, term: &Rc<Term>) -> Rc<Term> {
+    pub fn apply(&mut self, pool: &mut Pool, term: &Rc<Term>) -> Rc<Term> {
         self.renaming_shadow = MultiSet::new();
         let result = self.apply_impl(pool, term, true);
         assert!(self.renaming_shadow.is_empty());
@@ -222,19 +243,14 @@ impl Substitution {
     /// maintaining a cache can be bigger than the benefit of using it, in which case this function
     /// is used. In most cases, however, using a cache improves performance, so avoid using this
     /// function unless you know what you are doing.
-    pub fn apply_uncached(&mut self, pool: &mut dyn TermPool, term: &Rc<Term>) -> Rc<Term> {
+    pub fn apply_uncached(&mut self, pool: &mut Pool, term: &Rc<Term>) -> Rc<Term> {
         self.renaming_shadow = MultiSet::new();
         let result = self.apply_impl(pool, term, false);
         assert!(self.renaming_shadow.is_empty());
         result
     }
 
-    fn apply_impl(
-        &mut self,
-        pool: &mut dyn TermPool,
-        term: &Rc<Term>,
-        use_cache: bool,
-    ) -> Rc<Term> {
+    fn apply_impl(&mut self, pool: &mut Pool, term: &Rc<Term>, use_cache: bool) -> Rc<Term> {
         macro_rules! apply_to_sequence {
             ($sequence:expr) => {
                 $sequence
@@ -275,52 +291,52 @@ impl Substitution {
                 }
             }
             Term::Let(binding_list, inner) => {
-                match self.apply_to_binder(pool, binding_list, inner, use_cache) {
-                    Some((new_binds, new_inner)) => pool.add(Term::Let(new_binds, new_inner)),
-                    None => term.clone(),
-                }
+                // The values in a `let` are not in the scope of its bindings, so we apply the
+                // substitution to them before entering the binder
+                let binding_list: Vec<_> = binding_list
+                    .iter()
+                    .map(|(var, value)| (var.clone(), self.apply_impl(pool, value, use_cache)))
+                    .collect();
+                let (new_binds, new_inner) = self
+                    .apply_to_binder(pool, &binding_list, inner, use_cache)
+                    .unwrap_or_else(|| (BindingList(binding_list), inner.clone()));
+                pool.add(Term::Let(new_binds, new_inner))
             }
             Term::Match(term, cases) => {
                 let new_term = self.apply_impl(pool, term, use_cache);
                 let new_cases = cases
                     .iter()
                     .map(|case| {
-                        let (new_bindings, mut renaming) =
-                            self.rename_binding_list(pool, case.bindings());
-                        let pattern = if renaming.is_empty() {
-                            case.pattern.clone()
-                        } else {
-                            // To apply the renaming to the pattern, we just use the renamed
-                            // bindings returned by `rename_binding_list`
-                            match &case.pattern {
-                                MatchPattern::Wildcard => MatchPattern::Wildcard,
-                                MatchPattern::Variable(_) => {
-                                    MatchPattern::Variable(new_bindings.last().unwrap().clone())
-                                }
-                                MatchPattern::Cons(cons, _) => {
-                                    MatchPattern::Cons(cons.clone(), new_bindings.0)
-                                }
+                        let (new_bindings, new_body) = match self.apply_to_binder(
+                            pool,
+                            case.bindings(),
+                            &case.body,
+                            use_cache,
+                        ) {
+                            Some((bs, t)) => (bs.0, t),
+                            None => (case.bindings().to_vec(), case.body.clone()),
+                        };
+                        let pattern = match &case.pattern {
+                            MatchPattern::Wildcard => MatchPattern::Wildcard,
+                            MatchPattern::Variable(_) => {
+                                MatchPattern::Variable(new_bindings.last().unwrap().clone())
+                            }
+                            MatchPattern::Cons(cons, _) => {
+                                MatchPattern::Cons(cons.clone(), new_bindings)
                             }
                         };
-
-                        let body = if renaming.is_empty() {
-                            self.apply_impl(pool, &case.body, use_cache)
-                        } else {
-                            let renamed = renaming.apply(pool, &case.body);
-                            self.apply_impl(pool, &renamed, use_cache)
-                        };
-                        MatchCase { pattern, body }
+                        MatchCase { pattern, body: new_body }
                     })
                     .collect();
                 pool.add(Term::Match(new_term, new_cases))
             }
             Term::Const(_) | Term::Var(..) => term.clone(),
             Term::ParamOp { op, op_args, args } => {
-                // TODO: maybe we should also apply to op_args?
+                let new_op_args = apply_to_sequence!(op_args);
                 let new_args = apply_to_sequence!(args);
                 pool.add(Term::ParamOp {
                     op: *op,
-                    op_args: op_args.clone(),
+                    op_args: new_op_args,
                     args: new_args,
                 })
             }
@@ -350,8 +366,8 @@ impl Substitution {
     /// used.
     fn apply_to_binder<T: BindingValue>(
         &mut self,
-        pool: &mut dyn TermPool,
-        binding_list: &BindingList<T>,
+        pool: &mut Pool,
+        binding_list: &[(String, T)],
         inner: &Rc<Term>,
         use_cache: bool,
     ) -> Option<(BindingList<T>, Rc<Term>)> {
@@ -378,7 +394,7 @@ impl Substitution {
             return None;
         }
 
-        let (new_bindings, mut renaming) = self.rename_binding_list(pool, binding_list);
+        let (new_bindings, mut renaming) = self.rename_binding_list(pool, binding_list, inner);
         let new_term = if renaming.is_empty() {
             self.apply_impl(pool, inner, use_cache)
         } else {
@@ -404,8 +420,9 @@ impl Substitution {
     /// a variable is the old name with `_renamed` appended.
     fn rename_binding_list<V: BindingValue>(
         &mut self,
-        pool: &mut dyn TermPool,
+        pool: &mut Pool,
         binding_list: &[(String, V)],
+        inner: &Rc<Term>,
     ) -> (BindingList<V>, Self) {
         if !self.avoid_capture {
             return (BindingList(binding_list.to_vec()), Self::empty());
@@ -414,7 +431,8 @@ impl Substitution {
         let mut new_vars = RapidHashSet::new();
         let new_binding_list = binding_list
             .iter()
-            .map(|(var, value)| {
+            .enumerate()
+            .map(|(i, (var, value))| {
                 let sort = value.get_sort(pool);
 
                 let mut changed = false;
@@ -422,8 +440,21 @@ impl Substitution {
 
                 // We keep adding `_renamed`s to the variable name as long as it is necessary
                 loop {
+                    // A new name also can't clash with an earlier variable in the binding list, or
+                    // capture a free variable of the body
+                    let mut clashes_with_free_var = || {
+                        !binding_list[i + 1..].iter().any(|(v, _)| *v == new_var)
+                            && pool
+                                .free_vars(inner)
+                                .iter()
+                                .any(|v| v.as_var() == Some(&new_var))
+                    };
+                    let clashes = changed
+                        && (binding_list[..i].iter().any(|(v, _)| *v == new_var)
+                            || clashes_with_free_var());
                     if !new_vars.contains(&new_var)
                         && !self.should_be_renamed.as_ref().unwrap().contains(&new_var)
+                        && !clashes
                     {
                         break;
                     }
@@ -443,9 +474,7 @@ impl Substitution {
                     new_vars.insert(new_var.clone());
                 }
 
-                // We also need to apply the current substitution to each variable's value
-                let new_value = value.apply_subst(pool, &mut new_substitution);
-                (new_var, new_value)
+                (new_var, value.clone())
             })
             .collect();
         (BindingList(new_binding_list), new_substitution)
@@ -454,27 +483,17 @@ impl Substitution {
 
 /// A trait for objects that can be the value in a binding list, namely `Rc<Term>` or `Rc<Sort>`.
 trait BindingValue: Clone {
-    fn get_sort(&self, pool: &mut dyn TermPool) -> Rc<Sort>;
-
-    fn apply_subst(&self, pool: &mut dyn TermPool, substitution: &mut Substitution) -> Self;
+    fn get_sort(&self, pool: &mut Pool) -> Rc<Sort>;
 }
 
 impl BindingValue for Rc<Term> {
-    fn get_sort(&self, pool: &mut dyn TermPool) -> Rc<Sort> {
+    fn get_sort(&self, pool: &mut Pool) -> Rc<Sort> {
         pool.sort(self)
-    }
-
-    fn apply_subst(&self, pool: &mut dyn TermPool, substitution: &mut Substitution) -> Self {
-        substitution.apply(pool, self)
     }
 }
 
 impl BindingValue for Rc<Sort> {
-    fn get_sort(&self, _: &mut dyn TermPool) -> Rc<Sort> {
-        self.clone()
-    }
-
-    fn apply_subst(&self, _: &mut dyn TermPool, _: &mut Substitution) -> Self {
+    fn get_sort(&self, _: &mut Pool) -> Rc<Sort> {
         self.clone()
     }
 }
@@ -494,7 +513,7 @@ impl SortSubstitution {
     }
 
     /// Applies the substitution to `sort`, and returns the result as a new sort.
-    pub fn apply(&mut self, pool: &mut dyn TermPool, sort: &Rc<Sort>) -> Rc<Sort> {
+    pub fn apply(&mut self, pool: &mut Pool, sort: &Rc<Sort>) -> Rc<Sort> {
         macro_rules! apply_to_sequence {
             ($sequence:expr) => {
                 $sequence
@@ -567,13 +586,13 @@ impl SortSubstitution {
 mod tests {
     use super::Substitution;
     use crate::{
-        ast::pool::PrimitivePool,
+        ast::pool::Pool,
         parser::{Config, Parser},
     };
     use rapidhash::{HashMapExt, RapidHashMap};
 
     fn run_test(definitions: &str, original: &str, x: &str, t: &str, result: &str) {
-        let mut pool = PrimitivePool::new();
+        let mut pool = Pool::new();
         let mut parser = Parser::new(&mut pool, Config::new(), definitions.into()).unwrap();
         parser.parse_problem().unwrap();
 
@@ -649,7 +668,97 @@ mod tests {
             "(forall ((y Bool)) (and y (> x 0)))" [x -> y] =>
                 "(forall ((y_renamed Bool)) (and y_renamed (> y 0)))",
 
-            // TODO: Add tests for `choice`, `let`, and `lambda` terms
+            // `choice` and `lambda` behave like quantifiers
+            "(choice ((z Int)) (> z x))" [x -> y] => "(choice ((z Int)) (> z y))",
+            "(lambda ((y Int)) (+ y x))" [x -> y] => "(lambda ((y_renamed Int)) (+ y_renamed y))",
+            "((lambda ((x Int)) (+ x 1)) x)" [x -> y] => "((lambda ((x Int)) (+ x 1)) y)",
+        }
+    }
+
+    #[test]
+    fn test_renaming_collisions() {
+        run_tests! {
+            definitions = "
+                (declare-fun x () Int)
+                (declare-fun y () Int)
+                (declare-fun y_renamed () Int)
+            ",
+            // The new name can't capture a free variable of the body
+            "(forall ((y Int)) (= y (+ x y_renamed)))" [x -> y] =>
+                "(forall ((y_renamed_renamed Int)) (= y_renamed_renamed (+ y y_renamed)))",
+
+            // It also can't clash with an earlier variable in the binding list
+            "(exists ((y_renamed Int) (y Int)) (= y (+ x y_renamed)))" [x -> y] =>
+                "(exists ((y_renamed Int) (y_renamed_renamed Int))
+                    (= y_renamed_renamed (+ y y_renamed)))",
+        }
+    }
+
+    #[test]
+    fn test_let_substitutions() {
+        run_tests! {
+            definitions = "
+                (declare-fun x () Int)
+                (declare-fun y () Int)
+                (declare-fun p () Bool)
+                (declare-fun q () Bool)
+            ",
+            // The substitution is applied to both the values and the body
+            "(let ((q (= x 0))) (and q (> x 1)))" [x -> y] => "(let ((q (= y 0))) (and q (> y 1)))",
+
+            // The bindings shadow the substitution in the body, but not in the values
+            "(let ((x (+ x 1))) (> x 0))" [x -> y] => "(let ((x (+ y 1))) (> x 0))",
+
+            // Capture-avoidance renames the binding in the body, but not in the values, since a
+            // free variable there refers to the scope outside the `let`
+            "(let ((q (not q))) (and q p))" [p -> q] =>
+                "(let ((q_renamed (not q))) (and q_renamed q))",
+            "(let ((q (= x 0))) (and q p))" [p -> q] =>
+                "(let ((q_renamed (= x 0))) (and q_renamed q))",
+        }
+    }
+
+    #[test]
+    fn test_match_substitutions() {
+        run_tests! {
+            definitions = "
+                (declare-datatype IntList ((nil) (cons (head Int) (tail IntList))))
+                (declare-fun x () Int)
+                (declare-fun y () Int)
+                (declare-fun h () Int)
+                (declare-fun k () IntList)
+                (declare-fun l () IntList)
+                (declare-fun m () IntList)
+            ",
+            "(match l ((nil (> x 0)) ((cons h r) (> h x))))" [x -> y] =>
+                "(match l ((nil (> y 0)) ((cons h r) (> h y))))",
+
+            // The matched term is not in the scope of the pattern variables
+            "(match k ((nil true) (k (= k l))))" [k -> m] => "(match m ((nil true) (k (= k l))))",
+
+            // Pattern variables shadow the substitution
+            "(match l (((cons x r) (> x 0)) (_ true)))" [x -> y] =>
+                "(match l (((cons x r) (> x 0)) (_ true)))",
+            "(match l ((nil (= k l)) (k (= k l))))" [k -> m] =>
+                "(match l ((nil (= m l)) (k (= k l))))",
+
+            // Shadowing only applies to the case that binds the variable
+            "(match l (((cons x r) (> x 0)) (_ (> x 0))))" [x -> y] =>
+                "(match l (((cons x r) (> x 0)) (_ (> y 0))))",
+
+            // Shadowing must also work when a binder was seen before the `match` term
+            "(forall ((z Int)) (match l (((cons x r) (> x z)) (_ (> x z)))))" [x -> y] =>
+                "(forall ((z Int)) (match l (((cons x r) (> x z)) (_ (> y z)))))",
+
+            // The cached result for a term outside the case must not be reused inside it
+            "(and (> x 0) (match l (((cons x r) (> x 0)) (_ true))))" [x -> y] =>
+                "(and (> y 0) (match l (((cons x r) (> x 0)) (_ true))))",
+
+            // Capture-avoidance
+            "(match l (((cons h r) (> h x)) (_ true)))" [x -> h] =>
+                "(match l (((cons h_renamed r) (> h_renamed h)) (_ true)))",
+            "(match l ((nil (= k l)) (m (= m k))))" [k -> m] =>
+                "(match l ((nil (= m l)) (m_renamed (= m_renamed m))))",
         }
     }
 }

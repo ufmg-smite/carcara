@@ -130,6 +130,66 @@ fn bind() {
             (step t1.t1 (cl (= (= x1 x2) (= y1 y2))) :rule hole)
             (step t1 (cl (= (forall ((x2 Real)) (= x1 x2))
                 (forall ((y1 Real) (y2 Real)) (= y1 y2)))) :rule bind)": false,
+
+            // Right-hand binding is not in the context
+            "(anchor :step t1 :args ((y Real) (:= (x Real) y)))
+            (step t1.t1 (cl (= p q)) :rule hole)
+            (step t1 (cl (= (forall ((x Real)) p) (forall ((w Real)) q))) :rule bind)": false,
+        }
+        "Context may fix left-hand bindings, and assign a binding to itself" {
+            "(anchor :step t1 :args ((x Real) (y Real) (z Real) (:= (x Real) y) (:= (z Real) z)))
+            (step t1.t1 (cl (= p q)) :rule hole)
+            (step t1 (cl (= (forall ((x Real) (z Real)) p) (forall ((y Real) (z Real)) q)))
+                :rule bind)": true,
+        }
+        "Context must map each binding to the corresponding one" {
+            "(anchor :step t1 :args ((x Real) (:= (x Real) 0.0)))
+            (step t1.t1 (cl (= p q)) :rule hole)
+            (step t1 (cl (= (forall ((x Real)) p) (forall ((x Real)) q))) :rule bind)": false,
+
+            // Assignments are composed in order, so this maps both `x1` and `x2` to `x2`
+            "(anchor :step t1 :args ((x2 Real) (x1 Real) (:= (x1 Real) x2) (:= (x2 Real) x1)))
+            (step t1.t1 (cl (= (= x1 x2) (= x2 x2))) :rule hole)
+            (step t1 (cl (= (forall ((x1 Real) (x2 Real)) (= x1 x2))
+                (forall ((x2 Real) (x1 Real)) (= x2 x2)))) :rule bind)": false,
+        }
+        "Right-hand bindings must be fixed" {
+            "(anchor :step t1 :args ((:= (y Real) y)))
+            (step t1.t1 (cl (= p q)) :rule hole)
+            (step t1 (cl (= (forall ((y Real)) p) (forall ((y Real)) q))) :rule bind)": false,
+        }
+        "Right-hand side can't mention assigned variables" {
+            "(anchor :step t1 :args ((y Real) (:= (x Real) y)))
+            (step t1.t1 (cl (= (= x x) (= x y))) :rule hole)
+            (step t1 (cl (= (forall ((x Real)) (= x x)) (forall ((y Real)) (= x y)))) :rule bind)": false,
+
+            // Assigned variables can appear if they are bound by the right-hand quantifier
+            "(anchor :step t1 :args ((y Real) (z Real) (:= (x Real) y) (:= (y Real) z)))
+            (step t1.t1 (cl (= (= x y) (= y z))) :rule hole)
+            (step t1 (cl (= (forall ((x Real) (y Real)) (= x y)) (forall ((y Real) (z Real)) (= y z))))
+                :rule bind)": true,
+        }
+        "Right-hand bindings can't capture variables introduced by the outer context" {
+            "(anchor :step t1 :args ((:= (z Real) y)))
+            (anchor :step t1.t1 :args ((w Real) (:= (x Real) w)))
+            (step t1.t1.t1 (cl (= (= x z) (= w y))) :rule hole)
+            (step t1.t1 (cl (= (forall ((x Real)) (= x z)) (forall ((w Real)) (= w y)))) :rule bind)
+            (step t1 (cl (= (let ((z y)) (forall ((x Real)) (= x z))) (forall ((w Real)) (= w y))))
+                :rule let)": true,
+
+            "(anchor :step t1 :args ((:= (z Real) y)))
+            (anchor :step t1.t1 :args ((y Real) (:= (x Real) y)))
+            (step t1.t1.t1 (cl (= (= x z) (= y y))) :rule hole)
+            (step t1.t1 (cl (= (forall ((x Real)) (= x z)) (forall ((y Real)) (= y y)))) :rule bind)
+            (step t1 (cl (= (let ((z y)) (forall ((x Real)) (= x z))) (forall ((y Real)) (= y y))))
+                :rule let)": false,
+
+            "(anchor :step t1 :args ((:= (z Real) y)))
+            (anchor :step t1.t1 :args ((y Real)))
+            (step t1.t1.t1 (cl (= (= y z) (= y y))) :rule hole)
+            (step t1.t1 (cl (= (forall ((y Real)) (= y z)) (forall ((y Real)) (= y y)))) :rule bind)
+            (step t1 (cl (= (let ((z y)) (forall ((y Real)) (= y z))) (forall ((y Real)) (= y y))))
+                :rule let)": false,
         }
     }
 }
@@ -191,6 +251,15 @@ fn r#let() {
             (step t2.t1 (cl (= p (= i j))) :rule hole)
             (step t2 (cl (= (let ((a i)) p) q)) :rule let :premises (t1))": false,
         }
+        "u' can't mention assigned variables" {
+            "(anchor :step t1 :args ((:= (x Int) 5)))
+            (step t1.t1 (cl (= (+ x 1) 6)) :rule hole)
+            (step t1 (cl (= (let ((x 5)) (+ x 1)) 6)) :rule let)": true,
+
+            "(anchor :step t1 :args ((:= (x Int) 5)))
+            (step t1.t1 (cl (= x x)) :rule hole)
+            (step t1 (cl (= (let ((x 5)) x) x)) :rule let)": false,
+        }
     }
 }
 
@@ -202,6 +271,8 @@ fn onepoint() {
             (declare-const t Int)
             (declare-const u Int)
             (declare-const v Int)
+            (declare-fun P (Int) Bool)
+            (declare-fun Q (Int) Bool)
         ",
         "Simple working examples" {
             "(anchor :step t1 :args ((:= (x Int) t)))
@@ -284,6 +355,78 @@ fn onepoint() {
                 (=> (not (= 0 0)) (=> (= 2 2) (=> (= 0 0) (= 1 2))))
             )) :rule onepoint)": true,
         }
+        "Variable shadowing" {
+            "(anchor :step t1 :args ((:= (x Int) t)))
+            (step t1.t1 (cl (= (or (not (= x t)) (forall ((x Int)) (Q x)))
+                               (or (not (= t t)) (forall ((x Int)) (Q x))))) :rule hole)
+            (step t1 (cl (=
+                (forall ((x Int)) (or (not (= x t)) (forall ((x Int)) (Q x))))
+                (or (not (= t t)) (forall ((x Int)) (Q x)))
+            )) :rule onepoint)": true,
+
+            // The only equality `(= x t)` is on the inner `x`, so it is not a point for the outer
+            // `x`
+            "(anchor :step t1 :args ((:= (x Int) t)))
+            (step t1.t1 (cl (=
+                (or (P x) (forall ((x Int)) (or (not (= x t)) (Q x))))
+                (or (P t) (forall ((x Int)) (or (not (= x t)) (Q x))))
+            )) :rule hole)
+            (step t1 (cl (=
+                (forall ((x Int)) (or (P x) (forall ((x Int)) (or (not (= x t)) (Q x)))))
+                (or (P t) (forall ((x Int)) (or (not (= x t)) (Q x))))
+            )) :rule onepoint)": false,
+
+            // Regression: cache invalidation issue
+            "(anchor :step t1 :args ((:= (x Int) t)))
+            (step t1.t1 (cl (=
+                (or (forall ((x Int)) (or (not (= x t)) (Q x))) (not (= x t)) (P x))
+                (or (forall ((x Int)) (or (not (= x t)) (Q x))) (not (= t t)) (P t))
+            )) :rule hole)
+            (step t1 (cl (=
+                (forall ((x Int)) (or (forall ((x Int)) (or (not (= x t)) (Q x))) (not (= x t)) (P x)))
+                (or (forall ((x Int)) (or (not (= x t)) (Q x))) (not (= t t)) (P t))
+            )) :rule onepoint)": true,
+
+            // The `u` in `(= x u)` is bound by the inner quantifier, so it is not a point for `x`
+            // with the free constant `u`
+            "(anchor :step t1 :args ((:= (x Int) u)))
+            (step t1.t1 (cl (=
+                (or (P x) (forall ((u Int)) (or (not (= x u)) (Q u))))
+                (or (P u) (forall ((z Int)) (or (not (= u z)) (Q z))))
+            )) :rule hole)
+            (step t1 (cl (=
+                (forall ((x Int)) (or (P x) (forall ((u Int)) (or (not (= x u)) (Q u)))))
+                (or (P u) (forall ((z Int)) (or (not (= u z)) (Q z))))
+            )) :rule onepoint)": false,
+        }
+        "Right-hand side can't mention eliminated variables" {
+            "(anchor :step t1 :args ((:= (x Int) t)))
+            (step t1.t1 (cl (= (=> (= x t) (P x)) (=> (= t t) (P x)))) :rule hole)
+            (step t1 (cl (= (forall ((x Int)) (=> (= x t) (P x))) (=> (= t t) (P x))))
+                :rule onepoint)": false,
+        }
+        "Points that depend on eliminated variables" {
+            "(anchor :step t1 :args ((:= (x Int) t) (:= (y Int) (+ t 1))))
+            (step t1.t1 (cl (= (=> (= x t) (=> (= y (+ x 1)) (P y)))
+                               (=> (= t t) (=> (= (+ t 1) (+ t 1)) (P (+ t 1)))))) :rule hole)
+            (step t1 (cl (=
+                (forall ((x Int) (y Int)) (=> (= x t) (=> (= y (+ x 1)) (P y))))
+                (=> (= t t) (=> (= (+ t 1) (+ t 1)) (P (+ t 1))))
+            )) :rule onepoint)": true,
+
+            "(anchor :step t1 :args ((:= (x Int) t)))
+            (step t1.t1 (cl (= (=> (= x x) (P x)) (=> (= t t) (P t)))) :rule hole)
+            (step t1 (cl (= (forall ((x Int)) (=> (= x x) (P x))) (=> (= t t) (P t))))
+                :rule onepoint)": false,
+
+            "(anchor :step t1 :args ((:= (x Int) t) (:= (y Int) t)))
+            (step t1.t1 (cl (= (=> (and (= x y) (= y x)) (P x))
+                               (=> (and (= t t) (= t t)) (P t)))) :rule hole)
+            (step t1 (cl (=
+                (forall ((x Int) (y Int)) (=> (and (= x y) (= y x)) (P x)))
+                (=> (and (= t t) (= t t)) (P t))
+            )) :rule onepoint)": false,
+        }
     }
 }
 
@@ -314,6 +457,22 @@ fn sko_ex() {
                 (= (choice ((x Int)) (exists ((y Int)) (= x y)))
                    (choice ((y Int)) (= (choice ((x Int)) (exists ((y Int)) (= x y))) y)))
             )) :rule sko_ex)": true,
+        }
+        "Right-hand side can't mention skolemized variables" {
+            "(anchor :step t1 :args ((:= (x Int) (choice ((x Int)) (p x)))))
+            (step t1.t1 (cl (= (p x) (p x))) :rule hole)
+            (step t1 (cl (= (exists ((x Int)) (p x)) (p x))) :rule sko_ex)": false,
+        }
+        "Extra anchor arguments" {
+            "(anchor :step t1 :args ((:= (x Int) (choice ((x Int)) (p x))) (:= (z Int) 5)))
+            (step t1.t1 (cl (= (p x) (p (choice ((x Int)) (p x))))) :rule hole)
+            (step t1 (cl (= (exists ((x Int)) (p x)) (p (choice ((x Int)) (p x)))))
+                :rule sko_ex)": false,
+
+            "(anchor :step t1 :args ((z Int) (:= (x Int) (choice ((x Int)) (p x)))))
+            (step t1.t1 (cl (= (p x) (p (choice ((x Int)) (p x))))) :rule hole)
+            (step t1 (cl (= (exists ((x Int)) (p x)) (p (choice ((x Int)) (p x)))))
+                :rule sko_ex)": false,
         }
     }
 }

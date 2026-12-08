@@ -1,16 +1,17 @@
 use crate::{
     ast::{
         ContextStack, ProofNode, Rc, StepNode, Term, build_term, match_term, match_term_err,
-        pool::{PrimitivePool, TermPool},
+        pool::Pool,
     },
-    checker::error::CheckerError,
-    elaborator::{IdHelper, add_symm_step, add_trans_step, error::ElaborationError},
+    elaborator::{
+        IdHelper, add_symm_step, add_trans_step, assert_idempotent_context, error::ElaborationError,
+    },
     utils::{DedupIterator, MultiSet},
 };
 use std::collections::HashSet;
 
 fn build_eq_symm_step(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     a: &Rc<Term>,
     b: &Rc<Term>,
     id: String,
@@ -75,8 +76,8 @@ fn term_args(term: &Rc<Term>) -> &[Rc<Term>] {
 }
 
 pub fn cong(
-    pool: &mut PrimitivePool,
-    _: &mut ContextStack,
+    pool: &mut Pool,
+    context: &mut ContextStack,
     step: &StepNode,
 ) -> Result<Rc<ProofNode>, ElaborationError> {
     assert_eq!(step.clause.len(), 1);
@@ -97,14 +98,14 @@ pub fn cong(
     let step =
         if let (Some(fs), Some(gs)) = (match_term!((= f1 f2) = f), match_term!((= g1 g2) = g)) {
             // If it's a congruence between two equalities, we need to take some extra care
-            elaborate_cong_between_equalities(pool, step, fs, gs)?
+            elaborate_cong_between_equalities(pool, context, step, fs, gs)?
         } else {
             flip_needed_premises(pool, step.clone())
         };
     Ok(step)
 }
 
-fn flip_needed_premises(pool: &mut PrimitivePool, step: StepNode) -> Rc<ProofNode> {
+fn flip_needed_premises(pool: &mut Pool, step: StepNode) -> Rc<ProofNode> {
     let (f, g) = match_term!((= f g) = &step.clause[0]).unwrap();
     let [f_args, g_args] = [f, g].map(term_args);
     let premises: Vec<_> = step
@@ -137,17 +138,21 @@ fn flip_needed_premises(pool: &mut PrimitivePool, step: StepNode) -> Rc<ProofNod
 }
 
 fn elaborate_cong_between_equalities(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
+    context: &mut ContextStack,
     step: &StepNode,
     (f1, f2): (&Rc<Term>, &Rc<Term>),
     (g1, g2): (&Rc<Term>, &Rc<Term>),
-) -> Result<Rc<ProofNode>, CheckerError> {
+) -> Result<Rc<ProofNode>, ElaborationError> {
     // At this point, we know there are either one or two premises
     assert!(step.premises.len() <= 2);
 
     // Similar to the `refl` case, sometimes `cong` is used to derive `(= (= a b) (= b a))`. In this
-    // case, we turn the step into a `eq_symmetric` step, without any premise
+    // case, we turn the step into a `eq_symmetric` step, without any premise. Since this and the
+    // flipped cases below reason about the conclusion's terms with `eq_symmetric`, they are not
+    // supported if the context's substitution is not idempotent
     if f1 == g2 && f2 == g1 {
+        assert_idempotent_context(pool, context)?;
         return Ok(Rc::new(ProofNode::Step(StepNode {
             rule: "eq_symmetric".to_owned(),
             premises: vec![],
@@ -166,23 +171,27 @@ fn elaborate_cong_between_equalities(
         // None are flipped, everything is good
         Ok(flip_needed_premises(pool, step.clone()))
     } else if check_cong(&premises, [f2, f1], [g1, g2], None) {
-        // f is flipped
-        let eq_symm_step = build_eq_symm_step(pool, f1, f2, ids.next_id(), step.depth);
+        // f is flipped. We flip g instead, so the elaboration is the same as in the next case, but
+        // with the premises reversed. Flipping f first would put `(= f2 f1)` in the middle of the
+        // transitivity chain, which may not be allowed inside a subproof
+        assert_idempotent_context(pool, context)?;
+        let eq_symm_step = build_eq_symm_step(pool, g2, g1, ids.next_id(), step.depth);
         let cong_step = StepNode {
             id: ids.next_id(),
             depth: step.depth,
             clause: vec![
-                build_term!(pool, (= (= {f2.clone()} {f1.clone()}) (= {g1.clone()} {g2.clone()}))),
+                build_term!(pool, (= (= {f1.clone()} {f2.clone()}) (= {g2.clone()} {g1.clone()}))),
             ],
             rule: "cong".to_owned(),
-            premises: step.premises.clone(),
+            premises: step.premises.iter().rev().cloned().collect(),
             ..StepNode::default()
         };
         let cong_step = flip_needed_premises(pool, cong_step);
-        let trans_step = add_trans_step(pool, [eq_symm_step, cong_step], step.id.clone());
+        let trans_step = add_trans_step(pool, [cong_step, eq_symm_step], step.id.clone());
         Ok(trans_step)
     } else if check_cong(&premises, [f1, f2], [g2, g1], None) {
         // g is flipped
+        assert_idempotent_context(pool, context)?;
         let eq_symm_step = build_eq_symm_step(pool, g2, g1, ids.next_id(), step.depth);
         let cong_step = StepNode {
             id: ids.next_id(),
@@ -212,7 +221,7 @@ fn elaborate_cong_between_equalities(
 }
 
 pub fn eq_congruent(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     _: &mut ContextStack,
     step: &StepNode,
 ) -> Result<Rc<ProofNode>, ElaborationError> {
@@ -220,7 +229,7 @@ pub fn eq_congruent(
 }
 
 pub fn eq_congruent_pred(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     _: &mut ContextStack,
     step: &StepNode,
 ) -> Result<Rc<ProofNode>, ElaborationError> {
@@ -228,7 +237,7 @@ pub fn eq_congruent_pred(
 }
 
 fn generic_eq_congruent(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     step: &StepNode,
     is_pred: bool,
 ) -> Result<Rc<ProofNode>, ElaborationError> {

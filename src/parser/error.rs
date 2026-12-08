@@ -2,11 +2,10 @@
 
 use crate::{
     ast::{Constant, Rc, Sort, Term},
-    parser::Token,
     utils::Range,
 };
 use rug::Integer;
-use std::fmt;
+use std::{fmt, ops};
 use thiserror::Error;
 
 /// The error type for the parser.
@@ -23,6 +22,10 @@ pub enum ParserError {
     /// The lexer encountered a numerical literal that contained a division by zero, e.g. '1/0'.
     #[error("division by zero in numerical literal: '{0}'")]
     DivisionByZeroInLiteral(String),
+
+    /// The lexer encountered a numerical literal with no denominator, e.g. `5/`.
+    #[error("missing denominator in numerical literal: '{0}/'")]
+    MissingDenominatorInLiteral(String),
 
     /// The lexer encountered a `\` character while reading a quoted symbol.
     #[error("quoted symbol contains backslash")]
@@ -45,17 +48,17 @@ pub enum ParserError {
     #[error("empty bitvector literal")]
     EmptyBitvector,
 
-    /// A bitvector literal was too large.
-    #[error("bitvector literal is too large")]
-    TooLargeBitvector,
-
     /// The parser encountered an unexpected token.
     #[error("unexpected token: '{0}'")]
-    UnexpectedToken(Token),
+    UnexpectedToken(String),
 
     /// The parser encountered an empty sequence where only non-empty sequences are allowed.
     #[error("expected non-empty sequence")]
     EmptySequence,
+
+    /// The problem contains an SMT-LIB command that is not supported by Carcara.
+    #[error("the '{0}' command is not supported")]
+    UnsupportedCommand(String),
 
     /// An error in sort checking.
     #[error("sort error: {0}")]
@@ -81,14 +84,6 @@ pub enum ParserError {
     #[error("expected integer constant, got '{0}'")]
     ExpectedIntegerConstant(Rc<Term>),
 
-    /// Pattern in `match` term is not valid.
-    #[error("invalid pattern '{0}'")]
-    InvalidPattern(Rc<Term>),
-
-    /// Results in `match` term do not have the same type.
-    #[error("invalid match results (different types) '{0} and {1}'")]
-    InvalidMatchResults(Rc<Term>, Rc<Term>),
-
     /// Patterns in `match` term do not cover all constructors.
     #[error("Patterns in match statement do not cover all constructors")]
     NonExhaustivePatterns,
@@ -109,16 +104,24 @@ pub enum ParserError {
     #[error("sort '{0}' is not defined")]
     UndefinedSort(String),
 
+    /// A user-declared sort is shadowing a built-in sort.
+    #[error("'{0}' is a built-in sort, and can't be user-declared")]
+    RedeclaredBuiltinSort(String),
+
     /// The parser encountered a step id that was not defined.
     #[error("step id '{0}' is not defined")]
     UndefinedStepId(String),
+
+    /// The step that ends a subproof used a command inside that same subproof as a premise.
+    #[error("premise '{0}' is inside the subproof that this step ends")]
+    PremiseInsideClosedSubproof(String),
 
     /// The wrong number of arguments was given to a function, operator or sort.
     #[error("expected {0} arguments, got {1}")]
     WrongNumberOfArgs(Range, usize),
 
     /// The argument values are not in the expected range.
-    #[error("expected argument value to be greater than {0}, got {1}")]
+    #[error("expected argument value to be {0}, got {1}")]
     WrongValueOfArgs(Range, Integer),
 
     /// Constant arguments given to `extract` do not follow required restrictions.
@@ -126,6 +129,14 @@ pub enum ParserError {
         "extract arguments do not follow restrictions. Expected: {2} > {0} and {0} >= {1} and {1} >= 0"
     )]
     InvalidExtractArgs(usize, usize, usize),
+
+    /// The width of a bitvector term is not a constant. This is only allowed in Rare rules.
+    #[error("the width of bitvector term '{0}' is not a constant")]
+    NonConstantBvWidth(Rc<Term>),
+
+    /// The width of a bitvector sort is out of range.
+    #[error("bitvector width must be between 1 and {max}, got {0}", max = u32::MAX)]
+    InvalidBvWidth(Integer),
 
     /// A step id was used in more than one step.
     #[error("step id '{0}' was repeated")]
@@ -193,7 +204,7 @@ pub enum ParserError {
     #[error("not a valid rule attribute: '{0}'")]
     InvalidRareRuleAttribute(String),
 
-    /// The parser encountered a Rare ruel with no conclusion.
+    /// The parser encountered a Rare rule with no conclusion.
     #[error("the rule '{0}' has no conclusion")]
     UndefinedRareConclusion(String),
 
@@ -240,28 +251,15 @@ where
     Ok(())
 }
 
-/// Makes sure `got` is a valid `Set` sort.
-pub fn check_set_sort(got: &Rc<Sort>) -> Result<(), ParserError> {
-    if !matches!(got.as_ref(), Sort::Set(_)) {
-        return Err(ParserError::ExpectedSetSort(got.clone()));
-    }
-    Ok(())
-}
+/// The range of valid bitvector widths.
+pub const BV_WIDTH_RANGE: ops::RangeInclusive<usize> = 1..=u32::MAX as usize;
 
-/// Makes sure `got` is a valid `Tuple` sort.
-pub fn check_tuple_sort(got: &Rc<Sort>) -> Result<(), ParserError> {
-    if !matches!(got.as_ref(), Sort::Tuple(_)) {
-        return Err(ParserError::ExpectedTupleSort(got.clone()));
+/// Makes sure `width` is within `BV_WIDTH_RANGE`.
+pub fn check_bv_width(width: Integer) -> Result<(), ParserError> {
+    match width.to_u32() {
+        Some(w) if w >= 1 => Ok(()),
+        _ => Err(ParserError::InvalidBvWidth(width)),
     }
-    Ok(())
-}
-
-/// Makes sure `got` is a valid `(Set (Tuple ...))` sort.
-pub fn check_relation_sort(got: &Rc<Sort>) -> Result<(), ParserError> {
-    let Sort::Set(tuple) = got.as_ref() else {
-        return Err(ParserError::ExpectedSetSort(got.clone()));
-    };
-    check_tuple_sort(tuple)
 }
 
 /// An error in sort checking.

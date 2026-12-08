@@ -7,14 +7,11 @@ use crate::{
     utils::is_symbol_character,
 };
 use rug::{Integer, Rational, ops::Pow};
-use std::{
-    path::Path,
-    str::{Chars, FromStr},
-};
+use std::{borrow::Cow, str::FromStr};
 
 /// A token in the SMT-LIB and Alethe formats.
 #[derive(Debug, PartialEq, Eq, Clone)]
-pub enum Token {
+pub enum Token<'a> {
     /// The `(` token.
     OpenParen,
 
@@ -27,11 +24,11 @@ pub enum Token {
     /// `-`, `/`, `*`, `=`, `%`, `?`, `!`, `.`, `$`, `_`, `~`, `&`, `^`, `<`, `>`, or `@`. A quoted
     /// symbol is any sequence of characters that starts and ends with `|`, and does not contain `|`
     /// or `\`.
-    Symbol(String),
+    Symbol(&'a str),
 
     /// A keyword, which is a simple symbol preceded by `:`. This has the leading `:` character
     /// removed.
-    Keyword(String),
+    Keyword(&'a str),
 
     /// An integer numeral literal.
     Numeral(Integer),
@@ -40,10 +37,10 @@ pub enum Token {
     Decimal(Rational),
 
     /// A bitvector literal, represented by its integer value and width.
-    Bitvector(Integer, usize),
+    Bitvector(Integer, u32),
 
     /// A string literal.
-    String(String),
+    String(Cow<'a, str>),
 
     /// A reserved word.
     ReservedWord(Reserved),
@@ -172,48 +169,45 @@ pub type Position = (usize, usize);
 
 /// A lexer for the SMT-LIB, Alethe and Rare lexicons.
 pub struct Lexer<'s> {
-    chars: Chars<'s>,
-    line_start: usize,
-    lines_read: usize,
-    source_len: usize,
-    pub source_name: &'s Path,
+    pub source: Source<'s>,
+
+    /// The remaining contents of the source, starting at the current character.
+    rest: &'s str,
 }
 
 impl<'s> Lexer<'s> {
-    /// Constructs a new `Lexer` from a `Source`.
+    /// Constructs a new `Lexer` that reads from `source`.
     pub fn new(source: Source<'s>) -> Self {
-        let source_len = source.contents.len();
-        Self {
-            chars: source.contents.chars(),
-            line_start: 0,
-            lines_read: 0,
-            source_len,
-            source_name: source.name,
-        }
+        Self { source, rest: source.contents }
+    }
+
+    /// Returns the byte offset of the current character in the source contents.
+    fn offset(&self) -> usize {
+        self.source.contents.len() - self.rest.len()
     }
 
     /// Wraps a `ParserError` into a crate level error, by adding the current position and the
     /// current source name.
     fn err(&self, inner: impl Into<ParserError>) -> Error {
-        Error::Parser(inner.into(), self.position(), self.source_name.into())
+        Error::Parser(
+            inner.into(),
+            self.offset_to_position(self.offset()),
+            self.source.name.into(),
+        )
     }
 
     /// Advances the lexer by one character, and returns the previous `current_char`.
     fn next_char(&mut self) -> Option<char> {
-        let got = self.chars.next();
-        if got == Some('\n') {
-            self.lines_read += 1;
-            self.line_start = self.source_len - self.chars.as_str().len();
-        }
-        got
+        let mut chars = self.rest.chars();
+        let got = chars.next()?;
+        self.rest = chars.as_str();
+        Some(got)
     }
 
     /// Advances the lexer by one line, discarding the remaining contents of the current line.
     fn next_line(&mut self) {
         // Read characters until line end
-        while self.current().is_some_and(|c| c != '\n') {
-            self.next_char();
-        }
+        self.read_chars_while(|c| c != '\n');
         // Then read the \n char itself
         if self.current() == Some('\n') {
             self.next_char();
@@ -224,43 +218,39 @@ impl<'s> Lexer<'s> {
     ///
     /// If the lexer is at the end of the input, returns `None`.
     fn current(&self) -> Option<char> {
-        self.chars.clone().next()
+        self.rest.chars().next()
     }
 
-    /// Returns the position of the current character.
-    fn position(&self) -> Position {
-        let raw = self.source_len - self.chars.as_str().len();
-        // + 1 because lines and columns are usually counted starting from 1
-        (self.lines_read + 1, raw - self.line_start + 1)
-    }
-
-    /// Reads characters while the given predicate returns `true`, and stores them in a `String`.
+    /// Converts a byte offset into a `Position` in the source.
     ///
-    /// At the end, all characters in the returned string will satisfy the predicate, and
-    /// `self.current_char` will be the first character that didn't satisfy the predicate.
-    fn read_chars_while<P: Fn(char) -> bool>(&mut self, predicate: P) -> String {
-        let mut result = String::new();
-        while let Some(c) = self.current() {
+    /// This must scan the entire source contents upto the given offset, so should be avoided.
+    pub fn offset_to_position(&self, offset: usize) -> Position {
+        let before = &self.source.contents[..offset];
+        let line_start = before.rfind('\n').map(|n| n + 1).unwrap_or_default();
+        (before.matches('\n').count() + 1, offset - line_start + 1)
+    }
+
+    /// Reads characters while the given predicate returns `true`, and returns them as a slice of
+    /// the source contents.
+    ///
+    /// At the end, all characters in the returned slice will satisfy the predicate, and
+    /// `self.current()` will be the first character that didn't satisfy the predicate.
+    fn read_chars_while<P: Fn(char) -> bool>(&mut self, predicate: P) -> &'s str {
+        let mut len = self.rest.len();
+        for (i, c) in self.rest.char_indices() {
             if !predicate(c) {
+                len = i;
                 break;
             }
-            result.push(c);
-            self.next_char();
         }
-        result
+        let (read, rest) = self.rest.split_at(len);
+        self.rest = rest;
+        read
     }
 
     /// Reads and drops characters until a non-whitespace character is encountered.
-    ///
-    /// This is similar to calling `self.read_chars_while(char::is_whitespace)`, but this method
-    /// doesn't allocate a string to store the result.
     fn drop_while_whitespace(&mut self) {
-        while let Some(c) = self.current() {
-            if !c.is_whitespace() {
-                break;
-            }
-            self.next_char();
-        }
+        self.read_chars_while(char::is_whitespace);
     }
 
     /// Consumes all leading whitespace and comments in the input source.
@@ -273,48 +263,48 @@ impl<'s> Lexer<'s> {
     }
 
     /// Reads a token from the input source.
-    pub fn next_token(&mut self) -> CarcaraResult<(Token, Position)> {
+    pub fn next_token(&mut self) -> CarcaraResult<(Token<'s>, usize)> {
         self.consume_whitespace();
-        let start_position = self.position();
+        let start_offset = self.offset();
         let token = match self.current() {
             Some('(') => {
                 self.next_char();
-                Ok(Token::OpenParen)
+                Token::OpenParen
             }
             Some(')') => {
                 self.next_char();
-                Ok(Token::CloseParen)
+                Token::CloseParen
             }
-            Some('"') => self.read_string(),
-            Some('|') => self.read_quoted_symbol(),
-            Some(':') => Ok(self.read_keyword()),
-            Some('#') => self.read_bitvector(),
+            Some('"') => self.read_string()?,
+            Some('|') => self.read_quoted_symbol()?,
+            Some(':') => self.read_keyword(),
+            Some('#') => self.read_bitvector()?,
             Some('-') => {
                 // If we encounter the '-' character, the token can either be a GMP-style numerical
                 // literal (e.g. '-5'), or a symbol that starts with '-' (e.g. the '-' operator
                 // itself)
                 self.next_char();
                 if self.current().as_ref().is_some_and(char::is_ascii_digit) {
-                    self.read_number(true)
+                    self.read_number(true)?
                 } else {
                     // This assumes that the symbol is never a reserved a word.
-                    let mut symbol = self.read_chars_while(is_symbol_character);
-                    symbol.insert(0, '-');
-                    Ok(Token::Symbol(symbol))
+                    self.read_chars_while(is_symbol_character);
+                    let slice = &self.source.contents[start_offset..self.offset()];
+                    Token::Symbol(slice)
                 }
             }
-            Some(c) if c.is_ascii_digit() => self.read_number(false),
-            Some(c) if is_symbol_character(c) => Ok(self.read_simple_symbol()),
-            None => Ok(Token::Eof),
-            Some(other) => Err(self.err(ParserError::UnexpectedChar(other))),
-        }?;
-        Ok((token, start_position))
+            Some(c) if c.is_ascii_digit() => self.read_number(false)?,
+            Some(c) if is_symbol_character(c) => self.read_simple_symbol(),
+            None => Token::Eof,
+            Some(other) => return Err(self.err(ParserError::UnexpectedChar(other))),
+        };
+        Ok((token, start_offset))
     }
 
     /// Reads a simple symbol from the input source.
-    fn read_simple_symbol(&mut self) -> Token {
+    fn read_simple_symbol(&mut self) -> Token<'s> {
         let symbol = self.read_chars_while(is_symbol_character);
-        if let Ok(reserved) = Reserved::from_str(&symbol) {
+        if let Ok(reserved) = Reserved::from_str(symbol) {
             Token::ReservedWord(reserved)
         } else {
             Token::Symbol(symbol)
@@ -322,7 +312,7 @@ impl<'s> Lexer<'s> {
     }
 
     /// Reads a quoted symbol from the input source.
-    fn read_quoted_symbol(&mut self) -> CarcaraResult<Token> {
+    fn read_quoted_symbol(&mut self) -> CarcaraResult<Token<'s>> {
         self.next_char(); // Consume `|`
         let symbol = self.read_chars_while(|c| c != '|' && c != '\\');
         match self.current() {
@@ -337,7 +327,7 @@ impl<'s> Lexer<'s> {
     }
 
     /// Reads a keyword from the input source.
-    fn read_keyword(&mut self) -> Token {
+    fn read_keyword(&mut self) -> Token<'s> {
         self.next_char(); // Consume `:`
         let symbol = self.read_chars_while(is_symbol_character);
         Token::Keyword(symbol)
@@ -347,7 +337,7 @@ impl<'s> Lexer<'s> {
     ///
     /// Returns an error if any character other than `b` or `x` is encountered after the `#`, or if
     /// no digits are provided.
-    fn read_bitvector(&mut self) -> CarcaraResult<Token> {
+    fn read_bitvector(&mut self) -> CarcaraResult<Token<'s>> {
         self.next_char(); // Consume `#`
         let (base, bits_per_char) = match self.next_char() {
             Some('b') => (2, 1),
@@ -360,17 +350,25 @@ impl<'s> Lexer<'s> {
             return Err(self.err(ParserError::EmptyBitvector));
         }
 
-        let width = s.len() * bits_per_char;
-        let value = Integer::from_str_radix(&s, base).unwrap();
-        Ok(Token::Bitvector(value, width))
+        if let Some(width) = s
+            .len()
+            .checked_mul(bits_per_char)
+            .and_then(|w| w.try_into().ok())
+        {
+            let value = Integer::from_str_radix(s, base).unwrap();
+            Ok(Token::Bitvector(value, width))
+        } else {
+            let width = Integer::from(s.len()) * bits_per_char;
+            Err(self.err(ParserError::InvalidBvWidth(width)))
+        }
     }
 
     /// Reads an integer or decimal numerical literal.
-    fn read_number(&mut self, negated: bool) -> CarcaraResult<Token> {
+    fn read_number(&mut self, negated: bool) -> CarcaraResult<Token<'s>> {
         let first_part = self.read_chars_while(|c| c.is_ascii_digit());
 
         if first_part.len() > 1 && first_part.starts_with('0') {
-            return Err(self.err(ParserError::LeadingZero(first_part)));
+            return Err(self.err(ParserError::LeadingZero(first_part.to_owned())));
         }
 
         if let Some(delimiter @ ('/' | '.')) = self.current() {
@@ -383,6 +381,10 @@ impl<'s> Lexer<'s> {
             }
             let r = match delimiter {
                 '/' => {
+                    if second_part.is_empty() {
+                        let e = ParserError::MissingDenominatorInLiteral(first_part.to_owned());
+                        return Err(self.err(e));
+                    }
                     let [numer, denom] =
                         [first_part, second_part].map(|s| s.parse::<Integer>().unwrap());
                     if denom.is_zero() {
@@ -393,7 +395,9 @@ impl<'s> Lexer<'s> {
                 }
                 '.' => {
                     let denom = Integer::from(10u32).pow(second_part.len() as u32);
-                    let numer = (first_part + &second_part).parse::<Integer>().unwrap();
+                    let numer = (first_part.to_owned() + second_part)
+                        .parse::<Integer>()
+                        .unwrap();
                     Rational::from((numer, denom))
                 }
                 _ => unreachable!(),
@@ -406,9 +410,27 @@ impl<'s> Lexer<'s> {
     }
 
     /// Reads a string literal from the input source.
-    fn read_string(&mut self) -> CarcaraResult<Token> {
+    fn read_string(&mut self) -> CarcaraResult<Token<'s>> {
         self.next_char(); // Consume `"`
-        let mut result = String::new();
+
+        // First, we check for the easy case, where the string does not have any escape sequences,
+        // and we can just return a string slice of the contents
+        let first_chunk = self.read_chars_while(|c| c != '"' && c != '\\');
+        let mut result = if self.current() == Some('"') {
+            self.next_char();
+            if self.current() == Some('"') {
+                // handle the use of `""` to mean a single `"`
+                self.next_char();
+                format!("{first_chunk}\"")
+            } else {
+                return Ok(Token::String(Cow::Borrowed(first_chunk)));
+            }
+        } else {
+            first_chunk.to_owned()
+        };
+
+        // If we didn't exit by now, we have either an escape sequence or an EOF in the string, so
+        // we do the general case where we return `Cow::Owned`
         loop {
             let Some(c) = self.current() else {
                 return Err(self.err(ParserError::EofInString));
@@ -434,7 +456,7 @@ impl<'s> Lexer<'s> {
                 self.next_char();
             }
         }
-        Ok(Token::String(result))
+        Ok(Token::String(Cow::Owned(result)))
     }
 
     /// Reads a unicode escape sequence encountered in a string literal, denoted by `\uXXXX` or
@@ -525,11 +547,11 @@ impl<'s> Lexer<'s> {
 mod tests {
     use super::*;
 
-    fn lex_one(input: &str) -> CarcaraResult<Token> {
+    fn lex_one<'s>(input: &'s str) -> CarcaraResult<Token<'s>> {
         Lexer::new(input.into()).next_token().map(|(tk, _)| tk)
     }
 
-    fn lex_all(input: &str) -> Vec<Token> {
+    fn lex_all(input: &str) -> Vec<Token<'_>> {
         let mut lex = Lexer::new(input.into());
         let mut result = Vec::new();
         loop {
@@ -553,14 +575,11 @@ mod tests {
     fn test_comments() {
         assert_eq!(
             lex_all("; comment\n symbol\n ; comment"),
-            vec![Token::Symbol("symbol".into())]
+            vec![Token::Symbol("symbol")]
         );
         assert_eq!(
             lex_all(";\n;\nsymbol ;\n symbol"),
-            vec![
-                Token::Symbol("symbol".into()),
-                Token::Symbol("symbol".into())
-            ]
+            vec![Token::Symbol("symbol"), Token::Symbol("symbol")]
         );
     }
 
@@ -568,13 +587,13 @@ mod tests {
     fn test_simple_symbols_and_keywords() {
         let input = "foo123 :foo123 :a:b +-/*=%?!.$_~&^<>@ -starts-with-dash --double-dash";
         let expected = vec![
-            Token::Symbol("foo123".into()),
-            Token::Keyword("foo123".into()),
-            Token::Keyword("a".into()),
-            Token::Keyword("b".into()),
-            Token::Symbol("+-/*=%?!.$_~&^<>@".into()),
-            Token::Symbol("-starts-with-dash".into()),
-            Token::Symbol("--double-dash".into()),
+            Token::Symbol("foo123"),
+            Token::Keyword("foo123"),
+            Token::Keyword("a"),
+            Token::Keyword("b"),
+            Token::Symbol("+-/*=%?!.$_~&^<>@"),
+            Token::Symbol("-starts-with-dash"),
+            Token::Symbol("--double-dash"),
         ];
         assert_eq!(expected, lex_all(input));
     }
@@ -583,11 +602,11 @@ mod tests {
     fn test_quoted_symbols() {
         let input = "|abc| abc |:abc| || |\n\t |";
         let expected = vec![
-            Token::Symbol("abc".into()),
-            Token::Symbol("abc".into()),
-            Token::Symbol(":abc".into()),
-            Token::Symbol("".into()),
-            Token::Symbol("\n\t ".into()),
+            Token::Symbol("abc"),
+            Token::Symbol("abc"),
+            Token::Symbol(":abc"),
+            Token::Symbol(""),
+            Token::Symbol("\n\t "),
         ];
         assert_eq!(expected, lex_all(input));
 
@@ -635,6 +654,14 @@ mod tests {
         assert!(matches!(
             lex_one("1/0"),
             Err(Error::Parser(ParserError::DivisionByZeroInLiteral(_), _, _))
+        ));
+        assert!(matches!(
+            lex_one("5/"),
+            Err(Error::Parser(
+                ParserError::MissingDenominatorInLiteral(_),
+                _,
+                _
+            ))
         ));
     }
 
@@ -705,7 +732,7 @@ mod tests {
             "\\u{}",
             "\\u{30000}",
         ]
-        .map(str::to_owned)
+        .map(Cow::Borrowed)
         .map(Token::String);
         assert_eq!(expected.as_slice(), lex_all(input));
     }
@@ -719,11 +746,11 @@ mod tests {
             Token::ReservedWord(Reserved::As),
             Token::ReservedWord(Reserved::Let),
             Token::ReservedWord(Reserved::Exists),
-            Token::Symbol("_".into()),
-            Token::Symbol("!".into()),
-            Token::Symbol("as".into()),
-            Token::Symbol("let".into()),
-            Token::Symbol("exists".into()),
+            Token::Symbol("_"),
+            Token::Symbol("!"),
+            Token::Symbol("as"),
+            Token::Symbol("let"),
+            Token::Symbol("exists"),
         ];
         assert_eq!(expected, lex_all(input));
     }

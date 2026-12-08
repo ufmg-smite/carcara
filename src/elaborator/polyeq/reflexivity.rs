@@ -13,18 +13,18 @@ fn alpha_equiv(a: &Rc<Term>, b: &Rc<Term>) -> bool {
 }
 
 fn elaborate_equality(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     l: &Rc<Term>,
     r: &Rc<Term>,
     ids: &mut IdHelper,
     depth: usize,
-) -> Rc<ProofNode> {
+) -> Result<Rc<ProofNode>, ElaborationError> {
     let is_alpha_equivalence = !polyeq(l, r);
     PolyeqElaborator::new(ids, depth, is_alpha_equivalence).elaborate(pool, l.clone(), r.clone())
 }
 
 pub fn refl(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     context: &mut ContextStack,
     step: &StepNode,
 ) -> Result<Rc<ProofNode>, ElaborationError> {
@@ -47,7 +47,9 @@ pub fn refl(
         return Ok(Rc::new(ProofNode::Step(step.clone())));
     }
 
-    // The remaining cases actually require elaboration
+    // The remaining cases actually require elaboration. Since this elaboration introduces symmetry
+    // under a context, we require that the context is idempotent.
+    assert_idempotent_context(pool, context)?;
     let mut ids = IdHelper::new(&step.id);
     let depth = step.depth;
 
@@ -80,22 +82,22 @@ pub fn refl(
     // cases
     if alpha_equiv(left, right) {
         // First, the case where no context application is needed, only polyequality reasoning
-        Ok(elaborate_equality(pool, left, right, &mut ids, depth))
+        elaborate_equality(pool, left, right, &mut ids, depth)
     } else if alpha_equiv(&new_left, right) {
         // Next, the one where we only need to apply the context on the left
         let left_refl = add_refl_step(pool, left.clone(), new_left.clone(), ids.next_id(), depth);
-        let polyeq = elaborate_equality(pool, &new_left, right, &mut ids, depth);
+        let polyeq = elaborate_equality(pool, &new_left, right, &mut ids, depth)?;
         Ok(add_trans_step(pool, [left_refl, polyeq], step.id.clone()))
     } else if alpha_equiv(left, &new_right) {
         // Next, when we need to apply the context on the right
-        let polyeq = elaborate_equality(pool, left, &new_right, &mut ids, depth);
+        let polyeq = elaborate_equality(pool, left, &new_right, &mut ids, depth)?;
         let right_refl = add_refl_step(pool, right.clone(), new_right, ids.next_id(), depth);
         let right_symm = add_symm_step(pool, &right_refl, ids.next_id());
         Ok(add_trans_step(pool, [polyeq, right_symm], step.id.clone()))
     } else if alpha_equiv(&new_left, &new_right) {
         // And finally, the case where we need to apply it to both sides
         let left_refl = add_refl_step(pool, left.clone(), new_left.clone(), ids.next_id(), depth);
-        let polyeq = elaborate_equality(pool, &new_left, &new_right, &mut ids, depth);
+        let polyeq = elaborate_equality(pool, &new_left, &new_right, &mut ids, depth)?;
         let right_refl = add_refl_step(pool, right.clone(), new_right, ids.next_id(), depth);
         let right_symm = add_symm_step(pool, &right_refl, ids.next_id());
         Ok(add_trans_step(

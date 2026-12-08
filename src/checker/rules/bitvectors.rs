@@ -1,19 +1,22 @@
 use super::{CheckerError, RuleArgs, RuleResult, assert_eq};
 use crate::{
-    ast::{Operator, ParamOperator, Rc, Sort, Term, build_term, match_term_err, pool::TermPool},
-    checker::rules::assert_clause_len,
+    ast::{Operator, ParamOperator, Rc, Sort, Term, build_term, match_term_err, pool::Pool},
+    checker::{
+        error::{err, rassert},
+        rules::assert_clause_len,
+    },
 };
 use rug::Integer;
 
-fn bitvector_size(pool: &mut dyn TermPool, term: &Rc<Term>) -> usize {
+fn bitvector_size(pool: &mut Pool, term: &Rc<Term>) -> usize {
     if let Sort::BitVec(size) = pool.sort(term).as_ref() {
-        *size
+        *size as usize
     } else {
         panic!("trying to get size of non-bitvector term: {}", term)
     }
 }
 
-fn get_term_bits(term: &Rc<Term>, pool: &mut dyn TermPool) -> Vec<Rc<Term>> {
+fn get_term_bits(term: &Rc<Term>, pool: &mut Pool) -> Vec<Rc<Term>> {
     if let Some((Operator::BvBbTerm, args_x)) = term.as_op() {
         args_x.to_vec()
     } else {
@@ -34,7 +37,7 @@ fn ripple_carry_adder(
     x: &[Rc<Term>],
     y: &[Rc<Term>],
     carry: Option<Rc<Term>>,
-    pool: &mut dyn TermPool,
+    pool: &mut Pool,
 ) -> (Vec<Rc<Term>>, Rc<Term>) {
     let size = x.len();
     let mut carries = vec![carry.unwrap_or_else(|| pool.bool_false())];
@@ -61,7 +64,7 @@ fn ripple_carry_adder(
     (res, carries.pop().unwrap())
 }
 
-fn shift_add_multiplier(x: &Rc<Term>, y: &Rc<Term>, pool: &mut dyn TermPool) -> Rc<Term> {
+fn shift_add_multiplier(x: &Rc<Term>, y: &Rc<Term>, pool: &mut Pool) -> Rc<Term> {
     let size = bitvector_size(pool, x);
     let x = get_term_bits(x, pool);
     let y = get_term_bits(y, pool);
@@ -130,7 +133,7 @@ pub fn value(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
         let true_term = pool.bool_true();
         let false_term = pool.bool_false();
         // the number of arguments of bbterm must be the same as the width of v
-        if size == res_args.len() {
+        if size as usize == res_args.len() {
             // the computed value from res_args must be the same as m
             let mut computed_value = Integer::new();
             for (i, arg) in res_args.iter().enumerate() {
@@ -138,24 +141,16 @@ pub fn value(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
                     computed_value =
                         &computed_value + Integer::from(Integer::i_pow_u(2, i.try_into().unwrap()));
                 } else if *arg != false_term {
-                    return Err(CheckerError::Explanation(format!(
-                        "bitblasted const {}-th arg neither true nor false",
-                        i
-                    )));
+                    return err!("bitblasted const {i}-th arg neither true nor false");
                 }
             }
             if m == computed_value {
                 return Ok(());
             }
-            return Err(CheckerError::Explanation(format!(
-                "const is {} but bitblasting computes to {}",
-                m, computed_value
-            )));
+            return err!("const is {m} but bitblasting computes to {computed_value}");
         }
     }
-    Err(CheckerError::Explanation(
-        "Not a const being bitblasted.".to_owned(),
-    ))
+    err!("Not a const being bitblasted.")
 }
 
 pub fn var(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
@@ -164,10 +159,7 @@ pub fn var(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
 
     rassert!(
         matches!(pool.sort(x).as_ref(), &Sort::BitVec(_)),
-        CheckerError::Explanation(format!(
-            "Could not get BV sort out of (expected-to-be variable) term {}",
-            x
-        ))
+        "Could not get BV sort out of (expected-to-be variable) term {x}",
     );
     let x = get_term_bits(x, pool);
 
@@ -305,7 +297,7 @@ pub fn not(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
 }
 
 /// Bitblasts `(bvult x y)`
-fn bitblast_ult(pool: &mut dyn TermPool, x: &Rc<Term>, y: &Rc<Term>) -> Rc<Term> {
+fn bitblast_ult(pool: &mut Pool, x: &Rc<Term>, y: &Rc<Term>) -> Rc<Term> {
     let size = bitvector_size(pool, x);
     let x = get_term_bits(x, pool);
     let y = get_term_bits(y, pool);
@@ -535,11 +527,11 @@ pub fn concat(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
     }
 
     if res_args.len() != size {
-        return Err(CheckerError::Explanation(format!(
+        return err!(
             "Concat size {} different from sum of argument size {}",
             res_args.len(),
-            size
-        )));
+            size,
+        );
     }
     assert_eq(
         &pool.add(Term::Op(Operator::BvBbTerm, expected_res)),
@@ -568,16 +560,11 @@ pub fn sign_extend(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
 }
 
 /// Bitblasts an application of either `bvshl`, `bvlshr` or `bvashr`.
-fn bitblast_shift_op(
-    pool: &mut dyn TermPool,
-    op: Operator,
-    x: &Rc<Term>,
-    y: &Rc<Term>,
-) -> Rc<Term> {
+fn bitblast_shift_op(pool: &mut Pool, op: Operator, x: &Rc<Term>, y: &Rc<Term>) -> Rc<Term> {
     let size = bitvector_size(pool, x);
 
     // First, we will need to bitblast a term that corresponds to `(bvult y size)`
-    let size_term = pool.add(Term::new_bv(size, size));
+    let size_term = pool.add(Term::new_bv(size, size.try_into().unwrap()));
     let y_ult_size = bitblast_ult(pool, y, &size_term);
 
     let x = get_term_bits(x, pool);
@@ -661,17 +648,17 @@ pub fn ashr(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
 
 // Returns a quotient/remainder pair
 fn bitblast_udiv_urem_rec(
-    pool: &mut dyn TermPool,
+    pool: &mut Pool,
     x: &[Rc<Term>],
     y: &[Rc<Term>],
     n: usize,
 ) -> (Vec<Rc<Term>>, Vec<Rc<Term>>) {
-    fn shift_right(pool: &mut dyn TermPool, v: &mut [Rc<Term>]) {
+    fn shift_right(pool: &mut Pool, v: &mut [Rc<Term>]) {
         v.rotate_left(1); // Rust and SMT-LIB disagree on endianness
         *v.last_mut().unwrap() = pool.bool_false();
     }
 
-    fn shift_left(pool: &mut dyn TermPool, v: &mut [Rc<Term>]) {
+    fn shift_left(pool: &mut Pool, v: &mut [Rc<Term>]) {
         v.rotate_right(1); // Rust and SMT-LIB disagree on endianness
         *v.first_mut().unwrap() = pool.bool_false();
     }
@@ -725,7 +712,7 @@ fn bitblast_udiv_urem_rec(
 }
 
 fn bitblast_udiv_urem(
-    pool: &mut dyn TermPool,
+    pool: &mut Pool,
     x: &Rc<Term>,
     y: &Rc<Term>,
 ) -> (Vec<Rc<Term>>, Vec<Rc<Term>>) {
@@ -801,9 +788,7 @@ pub fn bitwise_slicing(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResul
         assert_eq(c, slice_c)?;
     }
     if done != 0 {
-        Err(CheckerError::Explanation(
-            "slices didn't cover entire term!".into(),
-        ))
+        err!("slices didn't cover entire term!")
     } else {
         Ok(())
     }

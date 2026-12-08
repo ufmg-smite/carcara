@@ -3,66 +3,73 @@
 mod datatypes;
 mod error;
 mod lexer;
+mod operators;
 mod rare;
 pub(crate) mod tests;
 
 use crate::{
-    CarcaraResult, Error,
+    CarcaraResult, Error, Input,
     ast::{
-        AnchorArg, Binder, BindingList, Constant, Operator, ParamOperator, Problem, ProblemPrelude,
-        Proof, ProofCommand, ProofStep, QualifiedOperator, Rc, Sort, SortSubstitution, SortedVar,
-        Subproof, Substitution, Term, build_term,
-        pool::{PrimitivePool, TermPool},
+        AnchorArg, Binder, BindingList, Operator, ParamOperator, Problem, ProblemPrelude, Proof,
+        ProofCommand, ProofStep, QualifiedOperator, Rc, Sort, SortSubstitution, Subproof,
+        Substitution, Term, build_sort, build_term,
+        pool::Pool,
         rare_rules::{RareStatements, Rules},
     },
-    automata::parser::parse_automaton,
     utils::{HashCache, HashMapStack},
 };
 use carcara_macros::GenerateSetters;
-use error::{assert_indexed_op_args_value, assert_num_args, check_relation_sort, check_set_sort};
+use error::{BV_WIDTH_RANGE, assert_indexed_op_args_value, assert_num_args};
 use indexmap::{IndexMap, IndexSet};
-use rapidhash::{HashMapExt, RapidHashMap};
-use rug::{Integer, Rational};
-use std::{iter::Iterator, path::Path, str::FromStr};
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
+use rug::Integer;
+use std::{io::Read, iter::Iterator, path::Path, str::FromStr};
 
 pub use error::{ParserError, SortError};
 pub use lexer::{Position, Reserved, Token};
 
 /// A code source for [`Parser`], with a name and contents.
+#[derive(Debug, Clone, Copy)]
 pub struct Source<'s> {
-    name: &'s Path,
-    contents: &'s str,
+    pub name: &'s Path,
+    pub contents: &'s str,
 }
 
 impl<'s> Source<'s> {
-    /// Constructs a new `Source` from `name` and `contents` strings.
+    /// Constructs a new `Source` with the given `name` and `contents`.
     pub fn new(name: &'s Path, contents: &'s str) -> Self {
         Self { name, contents }
     }
 
     /// Constructs a new `Source` by reading the contents of a file.
-    ///
-    /// Since `Source` does not own its `contents` string, this must take a buffer in which to store
-    /// the file contents.
     pub fn file(path: &'s Path, buf: &'s mut String) -> CarcaraResult<Self> {
-        use std::io::Read;
-
         std::fs::File::open(path)
             .and_then(|mut f| f.read_to_string(buf))
-            .map_err(|e| Error::Io {
-                inner: e,
-                file: path.to_str().unwrap().into(),
-            })?;
-        Ok(Self { name: path, contents: buf })
+            .map_err(|e| Error::Io { inner: e, file: path.into() })?;
+        Ok(Self::new(path, buf))
+    }
+
+    /// Constructs a new `Source` by reading the contents of stdin.
+    pub fn stdin(buf: &'s mut String) -> CarcaraResult<Self> {
+        std::io::stdin()
+            .read_to_string(buf)
+            .map_err(|e| Error::Io { inner: e, file: "<stdin>".into() })?;
+        Ok(Self::new(Path::new("<stdin>"), buf))
+    }
+
+    /// Constructs a new `Source` by reading the contents of a file, or from stdin if `path` is "-".
+    pub fn file_or_stdin(path: &'s Path, buf: &'s mut String) -> CarcaraResult<Self> {
+        if path == "-" {
+            Self::stdin(buf)
+        } else {
+            Self::file(path, buf)
+        }
     }
 }
 
 impl<'s> From<&'s str> for Source<'s> {
     fn from(value: &'s str) -> Self {
-        Self {
-            name: Path::new("<str>"),
-            contents: value,
-        }
+        Self::new(Path::new("<str>"), value)
     }
 }
 
@@ -112,6 +119,11 @@ pub struct Config {
     /// If `true`, allow old (SMT-LIB versions < 2.6) syntax for datatype testers, namely `is-cons`
     /// instead of `(_ is cons)`.
     allow_legacy_tester_syntax: bool,
+
+    /// If `true`, allow bitvector sorts and terms whose width is not statically known, like
+    /// `(_ BitVec n)`. These are only needed when parsing Rare rules, and are represented with the
+    /// `ParamBitVec` sort.
+    allow_parametric_bitvec_widths: bool,
 }
 
 impl Config {
@@ -127,62 +139,59 @@ impl Config {
             allow_higher_order_indexed_ops: false,
             implicit_at_sort_alias: false,
             allow_legacy_tester_syntax: false,
+            allow_parametric_bitvec_widths: false,
         }
     }
 }
 
 /// Parses an SMT problem instance (in the SMT-LIB format) and its associated proof (in the Alethe
-/// format). If the optional argument `rules` is provided, also parses a set of Rare rewrite rules.
+/// format). If the instance includes a set of Rare rewrite rules, also parses them.
 ///
-/// This returns the parsed problem, proof, and rules, as well as the `TermPool` used in parsing.
-pub fn parse_instance<'s>(
-    problem: Source<'s>,
-    proof: Source<'s>,
-    rules: Option<Source<'s>>,
-    config: Config,
-) -> CarcaraResult<(Problem, Proof, Rules, PrimitivePool)> {
-    let mut pool = PrimitivePool::new();
-    parse_instance_with_pool(problem, proof, rules, config, &mut pool)
+/// This returns the parsed problem, proof, and rules, as well as the `Pool` used in parsing.
+pub fn parse<'s>(input: Input<'s>, config: Config) -> CarcaraResult<(Problem, Proof, Rules, Pool)> {
+    let mut pool = Pool::new();
+    parse_with_pool(input, config, &mut pool)
         .map(|(prelude, proof, rules)| (prelude, proof, rules, pool))
 }
 
-/// Given an existing [`PrimitivePool`], parses an SMT problem instance (in the SMT-LIB format) and
-/// its associated proof (in the Alethe format). If the optional argument `rules` is provided, also
-/// parses a set of Rare rewrite rules.
+/// Given an existing [`Pool`], parses an SMT problem instance (in the SMT-LIB format) and its
+/// associated proof (in the Alethe format). If the instance includes a set of Rare rewrite rules,
+/// also parses them.
 ///
 /// This returns the parsed problem, proof, and rules.
-pub fn parse_instance_with_pool<'s>(
-    problem: Source<'s>,
-    proof: Source<'s>,
-    rules: Option<Source<'s>>,
+pub fn parse_with_pool<'s>(
+    input: Input<'s>,
     config: Config,
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
 ) -> CarcaraResult<(Problem, Proof, Rules)> {
-    let mut parser = Parser::new(pool, config, problem)?;
+    // Reserve space in the pool upfront, to avoid rehashing it repeatedly while parsing. In our
+    // benchmarks, each new term corresponds to roughly 80 bytes of input, so this overestimates the
+    // number of terms a bit
+    pool.reserve((input.problem.contents.len() + input.proof.contents.len()) / 64);
+    let mut parser = Parser::new(pool, config, input.problem)?;
     let problem = parser.parse_problem()?;
-    parser.reset(proof)?;
+    parser.reset(input.proof)?;
     let proof = parser.parse_proof()?;
-    if let Some(rules) = rules {
-        parser.reset(rules)?;
-        parser.config.allow_higher_order_indexed_ops = true;
-        let rules = parser.parse_rare();
-        let rules = match rules {
-            Ok(t) => Ok(t),
-            Err(v) => Err(v),
-        }?;
+    if let Some(rules) = input.rare_rules {
+        // The rules are parsed with a new parser, so that the symbols declared or defined in the
+        // problem and proof are not in scope
+        let config = config
+            .allow_higher_order_indexed_ops(true)
+            .allow_parametric_bitvec_widths(true);
+        let rules = Parser::new(pool, config, rules)?.parse_rare()?;
         return Ok((problem, proof, rules));
     }
     Ok((problem, proof, RareStatements { rules: IndexMap::new() }))
 }
 
 /// A function definition, from a `define-fun` command.
-struct FunctionDef {
-    params: Vec<SortedVar>,
+struct FunctionDef<'s> {
+    params: Vec<(&'s str, Rc<Sort>)>,
     body: Rc<Term>,
 }
 
-impl FunctionDef {
-    fn apply(&self, p: &mut PrimitivePool, args: Vec<Rc<Term>>) -> Result<Rc<Term>, ParserError> {
+impl<'s> FunctionDef<'s> {
+    fn apply(&self, p: &mut Pool, args: Vec<Rc<Term>>) -> Result<Rc<Term>, ParserError> {
         assert_num_args(&args, self.params.len())?;
         if args.is_empty() {
             return Ok(self.body.clone());
@@ -206,7 +215,7 @@ impl FunctionDef {
             .params
             .iter()
             .zip(args)
-            .map(|((n, s), arg)| (p.add(Term::new_var(n, s.clone())), arg))
+            .map(|((n, s), arg)| (p.add(Term::new_var(*n, s.clone())), arg))
             .collect();
 
         // Since we already checked the sorts of the arguments, creating this substitution
@@ -230,23 +239,35 @@ struct SortDef {
 /// This holds all the function, constant or sort declarations and definitions, as well as the term
 /// pool used by the parser.
 #[derive(Default)]
-struct ParserState {
-    symbol_table: HashMapStack<HashCache<String>, Rc<Sort>>,
-    function_defs: RapidHashMap<String, FunctionDef>,
-    sort_declarations: RapidHashMap<String, usize>,
-    datatype_declarations: HashMapStack<String, usize>,
-    sort_defs: RapidHashMap<String, SortDef>,
-    step_ids: HashMapStack<HashCache<String>, usize>,
+struct ParserState<'s> {
+    symbol_table: HashMapStack<HashCache<&'s str>, (Rc<Sort>, Rc<Term>)>,
+    function_defs: RapidHashMap<&'s str, FunctionDef<'s>>,
+
+    /// Maps each declared sort to its arity. If the arity is 0, also stores a cached copy of the
+    /// constructed `Sort::Atom`.
+    sort_declarations: RapidHashMap<&'s str, (usize, Option<Rc<Sort>>)>,
+    datatype_declarations: HashMapStack<&'s str, usize>,
+    sort_defs: RapidHashMap<&'s str, SortDef>,
+
+    /// A scoped map from command ids to their position. This only includes ids from open subproofs.
+    step_ids: HashMapStack<HashCache<&'s str>, usize>,
+
+    /// A global set of all command ids, to make sure they are not repeated.
+    all_ids: RapidHashSet<&'s str>,
+
+    /// Maps each datatype constructor `<cons>` to the sort of its legacy tester `is-<cons>`. Only
+    /// populated if `allow_legacy_tester_syntax` is enabled.
+    legacy_testers: RapidHashMap<&'s str, Rc<Sort>>,
 }
 
 /// A parser for the Alethe proof format.
 pub struct Parser<'p, 's> {
-    pool: &'p mut PrimitivePool,
+    pool: &'p mut Pool,
     config: Config,
     lexer: lexer::Lexer<'s>,
-    current_token: Token,
-    current_position: Position,
-    state: ParserState,
+    current_token: Token<'s>,
+    current_position: usize,
+    state: ParserState<'s>,
     is_real_only_logic: bool,
     problem: Option<Problem>,
 }
@@ -255,11 +276,7 @@ impl<'p, 's> Parser<'p, 's> {
     /// Constructs a new `Parser` from a [`Source`].
     ///
     /// This operation can fail if there is an IO or lexer error on the first token.
-    pub fn new(
-        pool: &'p mut PrimitivePool,
-        config: Config,
-        input: Source<'s>,
-    ) -> CarcaraResult<Self> {
+    pub fn new(pool: &'p mut Pool, config: Config, input: Source<'s>) -> CarcaraResult<Self> {
         let mut lexer = lexer::Lexer::new(input);
         let (current_token, current_position) = lexer.next_token()?;
         Ok(Parser {
@@ -285,14 +302,23 @@ impl<'p, 's> Parser<'p, 's> {
         Ok(())
     }
 
+    /// Returns the name of the current input source.
+    fn source_name(&self) -> &Path {
+        self.lexer.source.name
+    }
+
     /// Wraps a `ParserError` into a crate level error, by adding the given position and the current
     /// source name.
-    fn err(&self, inner: impl Into<ParserError>, pos: Position) -> Error {
-        Error::Parser(inner.into(), pos, self.lexer.source_name.into())
+    fn err(&self, inner: impl Into<ParserError>, pos: usize) -> Error {
+        Error::Parser(
+            inner.into(),
+            self.lexer.offset_to_position(pos),
+            self.source_name().into(),
+        )
     }
 
     /// Advances the parser one token, and returns the previous `current_token`.
-    fn next_token(&mut self) -> CarcaraResult<(Token, Position)> {
+    fn next_token(&mut self) -> CarcaraResult<(Token<'s>, usize)> {
         use std::mem::replace;
 
         let (new_token, new_position) = self.lexer.next_token()?;
@@ -301,15 +327,20 @@ impl<'p, 's> Parser<'p, 's> {
         Ok((old_token, old_position))
     }
 
-    /// Inserts a new symbol into the parser symbol table, with the provided sort.
-    fn declare_symbol(&mut self, symbol: String, sort: Rc<Sort>) {
-        self.state.symbol_table.insert(HashCache::new(symbol), sort);
+    /// Inserts a new symbol into the parser symbol table, with the provided sort, and returns the
+    /// constructed variable term.
+    fn declare_symbol(&mut self, symbol: &'s str, sort: Rc<Sort>) -> Rc<Term> {
+        let var = self.pool.add(Term::Var(symbol.to_owned(), sort.clone()));
+        self.state
+            .symbol_table
+            .insert(HashCache::new(symbol), (sort, var.clone()));
+        var
     }
 
     /// Searches the symbol table for a symbol, and, if found, returns its sort.
-    fn get_symbol(&mut self, symbol: &str) -> Option<&Rc<Sort>> {
-        let cached = HashCache::new(symbol.to_owned());
-        self.state.symbol_table.get(&cached)
+    fn get_symbol<'a>(&'a self, symbol: &'a str) -> Option<&'a Rc<Sort>> {
+        let cached = HashCache::new(symbol);
+        self.state.symbol_table.get(&cached).map(|(sort, _)| sort)
     }
 
     /// Returns `true` if the symbol table has a symbol with that name, and its sort is
@@ -330,17 +361,6 @@ impl<'p, 's> Parser<'p, 's> {
                 got: got.clone(),
             })
         }
-    }
-
-    /// Makes sure all terms in `sequence` are equal to each other, otherwise returns an error.
-    fn check_sort_all_eq(&mut self, sequence: &[Rc<Sort>]) -> Result<(), SortError> {
-        // TODO: we are just checking if each sort is compatible with the previous. We could be more
-        // strict here, and check that they are all collectively compatible. That would reject sort
-        // sequences like (Real, (par (x) x), Int), which is currently accepted.
-        for i in 1..sequence.len() {
-            self.check_sort_eq(&sequence[i - 1], &sequence[i])?;
-        }
-        Ok(())
     }
 
     /// Returns a sort error if `got` is not one of `possibilities`.
@@ -364,6 +384,18 @@ impl<'p, 's> Parser<'p, 's> {
         }
     }
 
+    /// Makes sure all sorts in `sequence` are one of `possibilities`.
+    fn check_sort_all(
+        &mut self,
+        possibilities: &[Sort],
+        sequence: &[Rc<Sort>],
+    ) -> Result<(), SortError> {
+        for s in sequence {
+            self.check_sort_one_of(possibilities, s)?;
+        }
+        Ok(())
+    }
+
     /// Makes sure `got` is a valid `Array` sort, with the given key and value sorts.
     fn check_array_sort(
         &mut self,
@@ -371,7 +403,7 @@ impl<'p, 's> Parser<'p, 's> {
         value: Option<&Rc<Sort>>,
         got: &Rc<Sort>,
     ) -> Result<(), SortError> {
-        let any = self.pool.add_sort(Sort::Atom("?".into(), Box::new([])));
+        let any = build_sort!(self.pool, (Atom "?"));
 
         let expected = {
             let [key, value] = [key, value].map(|s| s.cloned().unwrap_or_else(|| any.clone()));
@@ -399,443 +431,30 @@ impl<'p, 's> Parser<'p, 's> {
     }
 
     /// Constructs and sort checks a variable term.
-    fn make_var(&mut self, iden: String) -> Result<Rc<Term>, ParserError> {
+    fn make_var(&mut self, iden: &'s str) -> Result<Rc<Term>, ParserError> {
         let cached = HashCache::new(iden);
         let sort = match self.state.symbol_table.get(&cached) {
-            Some(s) => s.clone(),
-            None => return Err(ParserError::UndefinedIden(cached.unwrap())),
+            Some((_, var)) => return Ok(var.clone()),
+            None => {
+                // If legacy tester syntax is enabled, `is-<cons>` might be the tester for `<cons>`
+                let tester = iden
+                    .strip_prefix("is-")
+                    .and_then(|cons| self.state.legacy_testers.get(cons));
+                match tester {
+                    Some(s) => s.clone(),
+                    None => return Err(ParserError::UndefinedIden(cached.unwrap().to_owned())),
+                }
+            }
         };
-        Ok(self.pool.add(Term::Var(cached.unwrap(), sort)))
+        Ok(self.pool.add(Term::Var(cached.unwrap().to_owned(), sort)))
     }
 
     /// Return whether we should interpret integer constants as `Real`s.
     ///
     /// If we are working with a logic that contains reals but does not contain integers, and if we
-    /// are parsing the problem and not the poof, this will be true.
+    /// are parsing the problem and not the proof, this will be true.
     fn interpret_ints_as_reals(&self) -> bool {
         self.is_real_only_logic && self.problem.is_some()
-    }
-
-    /// Constructs and sort checks an operation term.
-    fn make_op(&mut self, op: Operator, args: Vec<Rc<Term>>) -> Result<Rc<Term>, ParserError> {
-        let sorts: Vec<_> = args.iter().map(|t| self.pool.sort(t)).collect();
-
-        match op {
-            Operator::True | Operator::False => assert_num_args(&args, 0)?,
-            Operator::Not => {
-                assert_num_args(&args, 1)?;
-                self.check_sort_eq(&Sort::Bool, &sorts[0])?;
-            }
-            Operator::Implies => {
-                assert_num_args(&args, 2..)?;
-                for s in sorts {
-                    self.check_sort_eq(&Sort::Bool, &s)?;
-                }
-            }
-            Operator::Or | Operator::And | Operator::Xor => {
-                // If we are not in "strict" parsing mode, we allow these operators to be called
-                // with just one argument
-                assert_num_args(&args, if self.config.strict { 2.. } else { 1.. })?;
-                for s in sorts {
-                    self.check_sort_eq(&Sort::Bool, &s)?;
-                }
-            }
-            Operator::Equals | Operator::Distinct => {
-                assert_num_args(&args, 2..)?;
-                self.check_sort_all_eq(&sorts)?;
-            }
-            Operator::Ite => {
-                assert_num_args(&args, 3)?;
-                self.check_sort_eq(&Sort::Bool, &sorts[0])?;
-                self.check_sort_eq(sorts[1].as_ref(), &sorts[2])?;
-            }
-            Operator::Add | Operator::Sub | Operator::Mult => {
-                // The `-` operator, in particular, can be called with only one argument, in which
-                // case it means negation instead of subtraction
-                if op == Operator::Sub {
-                    assert_num_args(&args, 1..)?;
-                } else {
-                    assert_num_args(&args, 2..)?;
-                }
-
-                // All the arguments must be either Int or Real. Also, if we are not allowing
-                // Int/Real subtyping, all arguments must have the same sort
-                if self.config.allow_int_real_subtyping {
-                    for s in sorts {
-                        self.check_sort_one_of(&[Sort::Int, Sort::Real], &s)?;
-                    }
-                } else {
-                    self.check_sort_one_of(&[Sort::Int, Sort::Real], &sorts[0])?;
-                    self.check_sort_all_eq(&sorts)?;
-                }
-            }
-            Operator::IntDiv => {
-                assert_num_args(&args, 2..)?;
-                self.check_sort_eq(&Sort::Int, &sorts[0])?;
-                self.check_sort_all_eq(&sorts)?;
-            }
-            Operator::RealDiv => {
-                assert_num_args(&args, 2..)?;
-
-                // Normally, the `/` operator may only receive Real arguments, but if we are
-                // allowing Int/Real subtyping, it may also receive Ints
-                if self.config.allow_int_real_subtyping {
-                    for s in sorts {
-                        self.check_sort_one_of(&[Sort::Int, Sort::Real], &s)?;
-                    }
-                } else {
-                    self.check_sort_eq(&Sort::Real, &sorts[0])?;
-                    self.check_sort_all_eq(&sorts)?;
-                }
-
-                if let Some(r) = self.interpret_div_as_real_lit(&args[0], &args[1]) {
-                    return Ok(r);
-                }
-            }
-            Operator::Mod => {
-                assert_num_args(&args, 2)?;
-                self.check_sort_eq(&Sort::Int, &sorts[0])?;
-                self.check_sort_eq(&Sort::Int, &sorts[1])?;
-            }
-            Operator::Abs => {
-                assert_num_args(&args, 1)?;
-                // The argument must be Int unless we are allowing Int/Real subtyping
-                if self.config.allow_int_real_subtyping {
-                    self.check_sort_one_of(&[Sort::Int, Sort::Real], &sorts[0])?;
-                } else {
-                    self.check_sort_eq(&Sort::Int, &sorts[0])?;
-                }
-            }
-            Operator::LessThan | Operator::GreaterThan | Operator::LessEq | Operator::GreaterEq => {
-                assert_num_args(&args, 2..)?;
-                // All the arguments must be either Int or Real sorted, but they don't need to all
-                // have the same sort
-                for s in sorts {
-                    self.check_sort_one_of(&[Sort::Int, Sort::Real], &s)?;
-                }
-            }
-            Operator::ToReal => {
-                assert_num_args(&args, 1)?;
-                // If the logic contains reals but not integers, integer constants are interpreted
-                // as reals, so the argument might have sort Real instead of the expected Int
-                self.check_sort_one_of(&[Sort::Int, Sort::Real], &sorts[0])?;
-            }
-            Operator::ToInt | Operator::IsInt => {
-                assert_num_args(&args, 1)?;
-                self.check_sort_eq(&Sort::Real, &sorts[0])?;
-            }
-            Operator::Select => {
-                assert_num_args(&args, 2)?;
-                self.check_array_sort(Some(&sorts[1]), None, &sorts[0])?;
-            }
-            Operator::Store => {
-                assert_num_args(&args, 3)?;
-                self.check_array_sort(Some(&sorts[1]), Some(&sorts[2]), &sorts[0])?;
-            }
-            Operator::StrConcat => {
-                assert_num_args(&args, 2..)?;
-                for s in sorts {
-                    self.check_sort_eq(&Sort::String, &s)?;
-                }
-            }
-            Operator::StrLen | Operator::StrIsDigit | Operator::StrToCode | Operator::StrToInt => {
-                assert_num_args(&args, 1)?;
-                self.check_sort_eq(&Sort::String, &sorts[0])?;
-            }
-            Operator::StrLessThan
-            | Operator::StrLessEq
-            | Operator::PrefixOf
-            | Operator::SuffixOf
-            | Operator::Contains
-            | Operator::ReRange => {
-                assert_num_args(&args, 2)?;
-                self.check_sort_eq(&Sort::String, &sorts[0])?;
-                self.check_sort_eq(&Sort::String, &sorts[1])?;
-            }
-            Operator::CharAt => {
-                assert_num_args(&args, 2)?;
-                self.check_sort_eq(&Sort::String, &sorts[0])?;
-                self.check_sort_eq(&Sort::Int, &sorts[1])?;
-            }
-            Operator::Substring => {
-                assert_num_args(&args, 3)?;
-                self.check_sort_eq(&Sort::String, &sorts[0])?;
-                self.check_sort_eq(&Sort::Int, &sorts[1])?;
-                self.check_sort_eq(&Sort::Int, &sorts[2])?;
-            }
-            Operator::IndexOf => {
-                assert_num_args(&args, 3)?;
-                self.check_sort_eq(&Sort::String, &sorts[0])?;
-                self.check_sort_eq(&Sort::String, &sorts[1])?;
-                self.check_sort_eq(&Sort::Int, &sorts[2])?;
-            }
-            Operator::IndexOfRe => {
-                assert_num_args(&args, 3)?;
-                self.check_sort_eq(&Sort::String, &sorts[0])?;
-                self.check_sort_eq(&Sort::RegLan, &sorts[1])?;
-                self.check_sort_eq(&Sort::Int, &sorts[2])?;
-            }
-            Operator::Replace | Operator::ReplaceAll => {
-                assert_num_args(&args, 3)?;
-                self.check_sort_eq(&Sort::String, &sorts[0])?;
-                self.check_sort_eq(&Sort::String, &sorts[1])?;
-                self.check_sort_eq(&Sort::String, &sorts[2])?;
-            }
-            Operator::ReFromAutomaton => {
-                assert_num_args(&args, 1)?;
-                self.check_sort_eq(&Sort::String, &sorts[0])?;
-                if let Term::Const(Constant::String(s)) = args[0].as_ref() {
-                    let automata = match parse_automaton(s.trim()) {
-                        Ok((remaining, automata)) => {
-                            if !remaining.is_empty() {
-                                return Err(ParserError::InvalidAutomatonDeclaration(s.clone()));
-                            }
-                            Ok(automata)
-                        }
-                        Err(_) => Err(ParserError::InvalidAutomatonDeclaration(s.clone())),
-                    }?;
-                    return Ok(self
-                        .pool
-                        .add(Term::Const(Constant::RegLan(s.to_owned(), automata))));
-                } else {
-                    return Err(ParserError::ExpectedAnAutomatonDeclaration(args[0].clone()));
-                }
-            }
-            Operator::StrFromCode | Operator::StrFromInt => {
-                assert_num_args(&args, 1)?;
-                self.check_sort_eq(&Sort::Int, &sorts[0])?;
-            }
-            Operator::StrToRe => {
-                assert_num_args(&args, 1)?;
-                self.check_sort_eq(&Sort::String, &sorts[0])?;
-            }
-            Operator::StrInRe => {
-                assert_num_args(&args, 2)?;
-                self.check_sort_eq(&Sort::String, &sorts[0])?;
-                self.check_sort_eq(&Sort::RegLan, &sorts[1])?;
-            }
-            Operator::ReNone | Operator::ReAll | Operator::ReAllChar => {
-                assert_num_args(&args, 0)?;
-            }
-            Operator::ReConcat
-            | Operator::ReUnion
-            | Operator::ReIntersection
-            | Operator::ReDiff => {
-                assert_num_args(&args, 2..)?;
-                for s in sorts {
-                    self.check_sort_eq(&Sort::RegLan, &s)?;
-                }
-            }
-            Operator::ReKleeneClosure
-            | Operator::ReComplement
-            | Operator::ReKleeneCross
-            | Operator::ReOption => {
-                assert_num_args(&args, 1)?;
-                self.check_sort_eq(&Sort::RegLan, &sorts[0])?;
-            }
-            Operator::ReplaceRe | Operator::ReplaceReAll => {
-                assert_num_args(&args, 3)?;
-                self.check_sort_eq(&Sort::String, &sorts[0])?;
-                self.check_sort_eq(&Sort::RegLan, &sorts[1])?;
-                self.check_sort_eq(&Sort::String, &sorts[2])?;
-            }
-            Operator::BvNot | Operator::BvNeg => {
-                assert_num_args(&args, 1)?;
-                for s in sorts {
-                    if !s.is_bitvec() {
-                        return Err(ParserError::ExpectedBvSort(s));
-                    }
-                }
-            }
-            Operator::BvSize | Operator::UBvToInt | Operator::SBvToInt => {
-                assert_num_args(&args, 1)?;
-                if !sorts[0].is_bitvec() {
-                    return Err(ParserError::ExpectedBvSort(sorts[0].clone()));
-                }
-            }
-            Operator::BvBbTerm => {
-                assert_num_args(&args, 1..)?;
-                self.check_sort_eq(&Sort::Bool, &sorts[0])?;
-                self.check_sort_all_eq(&sorts)?;
-            }
-            Operator::BvPBbTerm => {
-                assert_num_args(&args, 1..)?;
-                self.check_sort_eq(&Sort::Int, &sorts[0])?;
-                self.check_sort_all_eq(&sorts)?;
-            }
-            Operator::BvConst => {
-                assert_num_args(&args, 2)?;
-                self.check_sort_eq(&Sort::Int, &sorts[0])?;
-                self.check_sort_eq(&Sort::Int, &sorts[1])?;
-            }
-            Operator::BvConcat => {
-                assert_num_args(&args, 2..)?;
-                for s in sorts {
-                    if !s.is_bitvec() {
-                        return Err(ParserError::ExpectedBvSort(s));
-                    }
-                }
-            }
-            Operator::Cl => {}
-            Operator::Delete => {
-                self.check_sort_eq(&Sort::Bool, &sorts[0])?;
-                assert_num_args(&args, 1)?;
-            }
-            Operator::BvAdd
-            | Operator::BvMul
-            | Operator::BvAnd
-            | Operator::BvOr
-            | Operator::BvXor => {
-                assert_num_args(&args, 2..)?;
-                if !sorts[0].is_bitvec() {
-                    return Err(ParserError::ExpectedBvSort(sorts[0].clone()));
-                }
-                self.check_sort_all_eq(&sorts)?;
-            }
-            Operator::BvUDiv
-            | Operator::BvURem
-            | Operator::BvShl
-            | Operator::BvLShr
-            | Operator::BvULt
-            | Operator::BvNAnd
-            | Operator::BvNOr
-            | Operator::BvXNor
-            | Operator::BvComp
-            | Operator::BvSub
-            | Operator::BvSDiv
-            | Operator::BvSRem
-            | Operator::BvSMod
-            | Operator::BvAShr
-            | Operator::BvULe
-            | Operator::BvUGt
-            | Operator::BvUGe
-            | Operator::BvSLt
-            | Operator::BvSLe
-            | Operator::BvSGt
-            | Operator::BvSGe => {
-                assert_num_args(&args, 2)?;
-                if !sorts[0].is_bitvec() {
-                    return Err(ParserError::ExpectedBvSort(sorts[0].clone()));
-                }
-                self.check_sort_all_eq(&sorts)?;
-            }
-            Operator::BvIte => {
-                assert_num_args(&args, 3)?;
-                self.check_sort_eq(&Sort::BitVec(1), &sorts[0])?;
-                self.check_sort_all_eq(&sorts[1..])?;
-            }
-            Operator::RareList => (),
-            Operator::Pow2 | Operator::Log2 | Operator::IsPow2 => {
-                assert_num_args(&args, 1)?;
-                self.check_sort_eq(&Sort::Int, &sorts[0])?;
-            }
-            Operator::RealPi => assert_num_args(&args, 0)?,
-            Operator::Sqrt
-            | Operator::Exp
-            | Operator::Sin
-            | Operator::Cos
-            | Operator::Tan
-            | Operator::Csc
-            | Operator::Sec
-            | Operator::Cot
-            | Operator::Arcsin
-            | Operator::Arccos
-            | Operator::Arctan
-            | Operator::Arccsc
-            | Operator::Arcsec
-            | Operator::Arccot => {
-                assert_num_args(&args, 1)?;
-                self.check_sort_eq(&Sort::Real, &sorts[0])?;
-            }
-            Operator::SetUnion | Operator::SetInter | Operator::SetMinus | Operator::SetSubset => {
-                assert_num_args(&args, 2)?;
-                self.check_sort_all_eq(&sorts)?;
-                for sort in sorts {
-                    check_set_sort(&sort)?;
-                }
-            }
-            Operator::SetMember => {
-                assert_num_args(&args, 2)?;
-                let expected = self.pool.add_sort(Sort::Set(sorts[0].clone()));
-                self.check_sort_eq(&expected, &sorts[1])?;
-            }
-            Operator::SetSingleton => {
-                assert_num_args(&args, 1)?;
-            }
-            Operator::SetIsEmpty
-            | Operator::SetIsSingleton
-            | Operator::SetCard
-            | Operator::SetComplement => {
-                assert_num_args(&args, 1)?;
-                check_set_sort(&sorts[0])?;
-            }
-            Operator::SetInsert => {
-                assert_num_args(&args, 2..)?;
-                self.check_sort_all_eq(&sorts[..sorts.len() - 1])?;
-                let expected = self.pool.add_sort(Sort::Set(sorts[0].clone()));
-                self.check_sort_eq(&expected, sorts.last().unwrap())?;
-            }
-            Operator::Tuple => {
-                assert_num_args(&args, 1..)?;
-            }
-            Operator::TupleUnit => {
-                assert_num_args(&args, 0)?;
-            }
-            Operator::RelTranspose => {
-                assert_num_args(&args, 1)?;
-                check_relation_sort(&sorts[0])?;
-            }
-            Operator::RelTclosure => {
-                assert_num_args(&args, 1)?;
-                check_relation_sort(&sorts[0])?;
-                let Sort::Set(tuple) = sorts[0].as_ref() else {
-                    unreachable!()
-                };
-                let Sort::Tuple(elems) = tuple.as_ref() else {
-                    unreachable!()
-                };
-                if elems.len() != 2 {
-                    // Hacky way to print an error saying the relation should be binary
-                    let any = self.pool.add_sort(Sort::Var("?".into()));
-                    let tuple = self.pool.add_sort(Sort::Tuple(vec![any.clone(), any]));
-                    let expected = vec![self.pool.add_sort(Sort::Set(tuple))].into_boxed_slice();
-                    return Err(SortError { expected, got: sorts[0].clone() }.into());
-                }
-            }
-            Operator::RelJoin => {
-                assert_num_args(&args, 2)?;
-                check_relation_sort(&sorts[0])?;
-                check_relation_sort(&sorts[1])?;
-                // TODO: check properly
-            }
-            Operator::RelProduct => {
-                assert_num_args(&args, 2)?;
-                check_relation_sort(&sorts[0])?;
-                check_relation_sort(&sorts[1])?;
-            }
-        }
-        Ok(self.pool.add(Term::Op(op, args)))
-    }
-
-    fn interpret_div_as_real_lit(&mut self, a: &Rc<Term>, b: &Rc<Term>) -> Option<Rc<Term>> {
-        // If the term is a division between two positive integer constants, and their GCD is 1,
-        // then it should be interpreted as a rational literal. The only exception to this is the
-        // term '(/ 1 1)', which is still interpreted as a division term.
-
-        let [a, b] = [a, b].map(|t| match t.as_ref() {
-            Term::Const(Constant::Integer(i)) => Some(i),
-            Term::Const(Constant::Real(r)) if self.interpret_ints_as_reals() && r.is_integer() => {
-                Some(r.numer())
-            }
-            _ => None,
-        });
-        let [a, b] = [a?, b?];
-
-        if *a > 0 && *b > 0 && !(*a == 1 && *b == 1) && a.clone().gcd(b) == 1 {
-            Some(self.pool.add(Term::new_real(Rational::from((a, b)))))
-        } else {
-            None
-        }
     }
 
     /// Constructs and sort checks an application term.
@@ -845,14 +464,12 @@ impl<'p, 's> Parser<'p, 's> {
         args: Vec<Rc<Term>>,
     ) -> Result<Rc<Term>, ParserError> {
         let sort = self.pool.sort(&function);
-        let mut param_function = false;
-        let sorts = {
+        let (params, sorts) = {
             if let Sort::Function(sorts) = sort.as_ref() {
-                sorts
-            } else if let Sort::Par(_, p_sort) = sort.as_ref() {
+                (None, sorts)
+            } else if let Sort::Par(vars, p_sort) = sort.as_ref() {
                 if let Sort::Function(sorts) = p_sort.as_ref() {
-                    param_function = true;
-                    sorts
+                    (Some(vars), sorts)
                 } else {
                     // Parametric function does not have function sort
                     return Err(ParserError::NotAFunction(p_sort.clone()));
@@ -867,8 +484,8 @@ impl<'p, 's> Parser<'p, 's> {
         let mut map = RapidHashMap::new();
         for i in 0..args.len() {
             let arg_sort_i = self.pool.sort(&args[i]);
-            if param_function {
-                if !sorts[i].is_compatible_with_map(&arg_sort_i, &mut map) {
+            if let Some(params) = params {
+                if !sorts[i].match_with(params, &arg_sort_i, &mut map) {
                     return Err(ParserError::IncompatibleSorts(
                         sorts[i].clone(),
                         arg_sort_i.clone(),
@@ -887,26 +504,55 @@ impl<'p, 's> Parser<'p, 's> {
         if got == expected {
             Ok(())
         } else {
-            Err(self.err(ParserError::UnexpectedToken(got), pos))
+            Err(self.err(ParserError::UnexpectedToken(got.to_string()), pos))
         }
     }
 
-    /// Consumes the current token if it is a symbol, and returns the inner `String`. Returns an
-    /// error otherwise.
-    fn expect_symbol(&mut self) -> CarcaraResult<String> {
+    /// Consumes the current token if it is a symbol, and returns the inner `&str`. Returns an error
+    /// otherwise.
+    fn expect_symbol(&mut self) -> CarcaraResult<&'s str> {
         match self.next_token()? {
             (Token::Symbol(s), _) => Ok(s),
-            (other, pos) => Err(self.err(ParserError::UnexpectedToken(other), pos)),
+            (other, pos) => Err(self.err(ParserError::UnexpectedToken(other.to_string()), pos)),
         }
     }
 
-    /// Consumes the current token if it is a keyword, and returns the inner `String`. Returns an
+    /// Returns `true` if the current token is the keyword `keyword`.
+    fn is_keyword(&self, keyword: &str) -> bool {
+        matches!(&self.current_token, Token::Keyword(k) if *k == keyword)
+    }
+
+    /// Consumes the current token if it is the keyword `keyword`. Returns an error otherwise.
+    fn expect_keyword(&mut self, keyword: &str) -> CarcaraResult<()> {
+        match self.next_token()? {
+            (Token::Keyword(k), _) if k == keyword => Ok(()),
+            (other, pos) => Err(self.err(ParserError::UnexpectedToken(other.to_string()), pos)),
+        }
+    }
+
+    /// Consumes the current token if it is any keyword, and returns the inner `&str`. Returns an
     /// error otherwise.
-    fn expect_keyword(&mut self) -> CarcaraResult<String> {
+    fn expect_any_keyword(&mut self) -> CarcaraResult<&'s str> {
         match self.next_token()? {
             (Token::Keyword(s), _) => Ok(s),
-            (other, pos) => Err(self.err(ParserError::UnexpectedToken(other), pos)),
+            (other, pos) => Err(self.err(ParserError::UnexpectedToken(other.to_string()), pos)),
         }
+    }
+
+    /// Like [`Parser::expect_symbol`], but also enforces that the symbol is not a built-in sort
+    /// name.
+    fn expect_new_sort_name(&mut self) -> CarcaraResult<&'s str> {
+        #[rustfmt::skip] // So the list is not broken into many lines
+        let builtin_sorts = [
+            "->", "Bool", "Int", "Real", "String", "RegLan", "Type", "Array", "rare-list",
+            "RareList", "Set", "Tuple", "UnitTuple", "Relation", "BitVec",
+        ];
+        let pos = self.current_position;
+        let name = self.expect_symbol()?;
+        if builtin_sorts.contains(&name) {
+            return Err(self.err(ParserError::RedeclaredBuiltinSort(name.to_owned()), pos));
+        }
+        Ok(name)
     }
 
     /// Consumes the current token if it is a numeral, and returns the inner `Integer`. Returns an
@@ -914,7 +560,7 @@ impl<'p, 's> Parser<'p, 's> {
     fn expect_numeral(&mut self) -> CarcaraResult<Integer> {
         match self.next_token()? {
             (Token::Numeral(n), _) => Ok(n),
-            (other, pos) => Err(self.err(ParserError::UnexpectedToken(other), pos)),
+            (other, pos) => Err(self.err(ParserError::UnexpectedToken(other.to_string()), pos)),
         }
     }
 
@@ -938,9 +584,8 @@ impl<'p, 's> Parser<'p, 's> {
         }
     }
 
-    /// Reads tokens until the matching closing parenthesis is reached.
-    fn read_until_close_parens(&mut self) -> CarcaraResult<Vec<Token>> {
-        let mut result = Vec::new();
+    /// Consumes and drops tokens until the matching closing parenthesis is reached.
+    fn ignore_until_close_parens(&mut self) -> CarcaraResult<()> {
         let mut parens_depth = 1;
         while parens_depth > 0 {
             let token = self.next_token()?;
@@ -948,18 +593,11 @@ impl<'p, 's> Parser<'p, 's> {
                 (Token::OpenParen, _) => 1,
                 (Token::CloseParen, _) => -1,
                 (Token::Eof, pos) => {
-                    return Err(self.err(ParserError::UnexpectedToken(Token::Eof), pos));
+                    return Err(self.err(ParserError::UnexpectedToken(Token::Eof.to_string()), pos));
                 }
                 _ => 0,
             };
-            result.push(token.0);
         }
-        Ok(result)
-    }
-
-    /// Consumes and drops tokens until the matching closing parenthesis is reached.
-    fn ignore_until_close_parens(&mut self) -> CarcaraResult<()> {
-        self.read_until_close_parens()?;
         Ok(())
     }
 
@@ -1016,27 +654,39 @@ impl<'p, 's> Parser<'p, 's> {
 
         while self.current_token != Token::Eof {
             self.expect_token(Token::OpenParen)?;
-            match self.next_token()?.0 {
+            let (token, pos) = self.next_token()?;
+            match token {
                 Token::ReservedWord(Reserved::DeclareFun) => {
                     let (name, sort) = self.parse_declare_fun()?;
-                    self.declare_symbol(name.clone(), sort.clone());
-                    self.prelude().function_declarations.push((name, sort));
+                    self.declare_symbol(name, sort.clone());
+                    self.prelude()
+                        .function_declarations
+                        .push((name.to_owned(), sort));
                 }
                 Token::ReservedWord(Reserved::DeclareConst) => {
                     let name = self.expect_symbol()?;
                     let sort = self.parse_sort()?;
                     self.expect_token(Token::CloseParen)?;
-                    self.declare_symbol(name.clone(), sort.clone());
-                    self.prelude().function_declarations.push((name, sort));
+                    self.declare_symbol(name, sort.clone());
+                    self.prelude()
+                        .function_declarations
+                        .push((name.to_owned(), sort));
                 }
                 Token::ReservedWord(Reserved::DeclareSort) => {
                     let (name, arity) = self.parse_declare_sort()?;
 
-                    self.prelude().sort_declarations.push((name.clone(), arity));
+                    self.prelude()
+                        .sort_declarations
+                        .push((name.to_owned(), arity));
 
-                    // User declared sorts are represented with the `Atom` sort kind, and an
-                    // argument which is a string terminal representing the sort name.
-                    self.state.sort_declarations.insert(name, arity);
+                    // For 0-arity sorts, we store a cached version of the constructed `Sort`, to
+                    // avoid constructing it and calling the pool on every reference.
+                    let cached = if arity == 0 {
+                        Some(self.pool.add_sort(Sort::Atom(name.into(), [].into())))
+                    } else {
+                        None
+                    };
+                    self.state.sort_declarations.insert(name, (arity, cached));
                 }
                 Token::ReservedWord(Reserved::DeclareDatatype) => self.parse_declare_datatype()?,
                 Token::ReservedWord(Reserved::DeclareDatatypes) => {
@@ -1053,15 +703,19 @@ impl<'p, 's> Parser<'p, 's> {
                         let lambda_term = if func_def.params.is_empty() {
                             func_def.body
                         } else {
+                            let params = func_def
+                                .params
+                                .into_iter()
+                                .map(|(name, sort)| (name.to_owned(), sort))
+                                .collect();
                             self.pool.add(Term::Binder(
                                 Binder::Lambda,
-                                BindingList(func_def.params),
+                                BindingList(params),
                                 func_def.body,
                             ))
                         };
                         let sort = self.pool.sort(&lambda_term);
-                        self.declare_symbol(name.clone(), sort.clone());
-                        let var_term = self.pool.add((name, sort).into());
+                        let var_term = self.declare_symbol(name, sort.clone());
                         let assertion_term = self
                             .pool
                             .add(Term::Op(Operator::Equals, vec![var_term, lambda_term]));
@@ -1088,7 +742,7 @@ impl<'p, 's> Parser<'p, 's> {
                 Token::ReservedWord(Reserved::SetLogic) => {
                     let logic = self.expect_symbol()?;
                     self.expect_token(Token::CloseParen)?;
-                    self.prelude().logic = Some(logic.clone());
+                    self.prelude().logic = Some(logic.to_owned());
 
                     // When the problem's logic contains real numbers but not integers, integer
                     // literals should be parsed as reals. For instance, `1` should be interpreted
@@ -1097,6 +751,10 @@ impl<'p, 's> Parser<'p, 's> {
                     self.is_real_only_logic =
                         (logic.contains("LRA") || logic.contains("NRA") || logic.contains("RDL"))
                             && !logic.contains('I');
+                }
+                // Some commands cannot be safely ignored, so we reject them explicitly
+                Token::Symbol(s) if matches!(s, "push" | "pop" | "reset" | "reset-assertions") => {
+                    return Err(self.err(ParserError::UnsupportedCommand(s.to_owned()), pos));
                 }
                 _ => {
                     // If the command is not one of the commands we care about, we just ignore it.
@@ -1119,8 +777,7 @@ impl<'p, 's> Parser<'p, 's> {
         // step that will end it, and a bool representing whether a `step` has been issued yet.
         // The first frame of the stack represents the root proof, so every
         // field except for the subproof commands is irrelevant.
-        let mut stack: Vec<(Subproof, String, bool)> =
-            vec![(Subproof::default(), String::new(), false)];
+        let mut stack: Vec<(Subproof, &'s str, bool)> = vec![(Subproof::default(), "", false)];
 
         let mut next_subproof_context_id = 0;
 
@@ -1132,7 +789,7 @@ impl<'p, 's> Parser<'p, 's> {
 
         // Some solvers print the satisfiability result (unsat) together with the proof. To save the
         // user from having to remove this, we consume this first "unsat" token if it exists
-        if self.current_token == Token::Symbol("unsat".into()) {
+        if self.current_token == Token::Symbol("unsat") {
             self.next_token()?;
         }
 
@@ -1162,23 +819,26 @@ impl<'p, 's> Parser<'p, 's> {
                         }
                         // It is disallowed within subproofs.
                         else {
-                            return Err(
-                                self.err(ParserError::AssumeAfterStepInSubproof(id), position)
-                            );
+                            return Err(self.err(
+                                ParserError::AssumeAfterStepInSubproof(id.to_owned()),
+                                position,
+                            ));
                         }
                     }
 
-                    (id.clone(), ProofCommand::Assume { id, term })
+                    (id, ProofCommand::Assume { id: id.to_owned(), term })
                 }
                 Token::ReservedWord(Reserved::Step) => {
                     stack.last_mut().unwrap().2 = true;
-                    let step = self.parse_step_command()?;
-                    (step.id.clone(), ProofCommand::Step(step))
+                    let end_step_id = stack.last().map(|(_, id, _)| *id);
+                    let (id, step) = self.parse_step_command(end_step_id)?;
+                    (id, ProofCommand::Step(step))
                 }
                 Token::ReservedWord(Reserved::DefineFun) => {
                     let (name, func_def) = self.parse_define_fun()?;
                     if func_def.params.is_empty() {
-                        constant_definitions.push((name.clone(), func_def.body.clone()));
+                        let sort = self.pool.sort(&func_def.body);
+                        constant_definitions.push((name.to_owned(), func_def.body.clone(), sort));
                     }
                     self.state.function_defs.insert(name, func_def);
                     continue;
@@ -1203,17 +863,16 @@ impl<'p, 's> Parser<'p, 's> {
                     continue;
                 }
                 _ => {
-                    return Err(self.err(ParserError::UnexpectedToken(token), position));
+                    return Err(self.err(ParserError::UnexpectedToken(token.to_string()), position));
                 }
             };
-            let id = HashCache::new(id);
-            if self.state.step_ids.get(&id).is_some() {
-                return Err(self.err(ParserError::RepeatedStepId(id.unwrap()), position));
+            if self.state.all_ids.contains(id) {
+                return Err(self.err(ParserError::RepeatedStepId(id.to_owned()), position));
             }
 
             let (top_subproof, top_end_step, _) = stack.last_mut().unwrap();
             top_subproof.commands.push(command);
-            if top_end_step == id.as_ref() {
+            if *top_end_step == id {
                 // If this is the last step in a subproof, we need to pop all the subproof data off
                 // of the stacks and build the subproof command with it
                 self.state.symbol_table.pop_scope();
@@ -1223,13 +882,13 @@ impl<'p, 's> Parser<'p, 's> {
                 // The subproof must contain at least two commands: the end step and the previous
                 // command it implicitly references
                 if subproof.commands.len() < 2 {
-                    return Err(self.err(ParserError::EmptySubproof(id.unwrap()), position));
+                    return Err(self.err(ParserError::EmptySubproof(id.to_owned()), position));
                 }
 
                 // We also need to make sure that the last command is in fact a `step`
                 if !subproof.commands.last().unwrap().is_step() {
                     return Err(self.err(
-                        ParserError::LastSubproofStepIsNotStep(id.unwrap()),
+                        ParserError::LastSubproofStepIsNotStep(id.to_owned()),
                         position,
                     ));
                 }
@@ -1238,7 +897,8 @@ impl<'p, 's> Parser<'p, 's> {
                 outer.commands.push(ProofCommand::Subproof(subproof));
             }
             let index = stack.last().unwrap().0.commands.len() - 1;
-            self.state.step_ids.insert(id, index);
+            self.state.all_ids.insert(id);
+            self.state.step_ids.insert(HashCache::new(id), index);
         }
 
         if has_extra_surrounding_parens {
@@ -1254,7 +914,7 @@ impl<'p, 's> Parser<'p, 's> {
             // closed before the outer proof is finished
             _ => {
                 return Err(self.err(
-                    ParserError::UnclosedSubproof(stack.pop().unwrap().1),
+                    ParserError::UnclosedSubproof(stack.pop().unwrap().1.to_owned()),
                     self.current_position,
                 ));
             }
@@ -1262,13 +922,13 @@ impl<'p, 's> Parser<'p, 's> {
         Ok(Proof {
             constant_definitions,
             commands,
-            filename: self.lexer.source_name.into(),
+            filename: self.source_name().into(),
         })
     }
 
     /// Parses an `assume` proof command. This method assumes that the `(` and `assume` tokens were
     /// already consumed.
-    fn parse_assume_command(&mut self) -> CarcaraResult<(String, Rc<Term>)> {
+    fn parse_assume_command(&mut self) -> CarcaraResult<(&'s str, Rc<Term>)> {
         let id = self.expect_symbol()?;
         let term = self.parse_term_expecting_sort(&Sort::Bool)?;
         self.ignore_remaining_attributes()?;
@@ -1277,28 +937,33 @@ impl<'p, 's> Parser<'p, 's> {
     }
 
     /// Parses a `step` proof command. This method assumes that the `(` and `step` tokens were
-    /// already consumed.
-    fn parse_step_command(&mut self) -> CarcaraResult<ProofStep> {
+    /// already consumed. If the step is inside a subproof, `end_step_id` must be the id of the
+    /// step that ends that subproof.
+    fn parse_step_command(
+        &mut self,
+        end_step_id: Option<&str>,
+    ) -> CarcaraResult<(&'s str, ProofStep)> {
         let id = self.expect_symbol()?;
+        let is_end_step = end_step_id == Some(id);
         let clause = self.parse_clause()?;
-        self.expect_token(Token::Keyword("rule".into()))?;
+        self.expect_keyword("rule")?;
         let rule = match self.next_token()? {
-            (Token::Symbol(s), _) => s,
+            (Token::Symbol(s), _) => s.to_owned(),
             (Token::ReservedWord(r), _) => format!("{}", r),
             (other, pos) => {
-                return Err(self.err(ParserError::UnexpectedToken(other), pos));
+                return Err(self.err(ParserError::UnexpectedToken(other.to_string()), pos));
             }
         };
 
-        let premises = if self.current_token == Token::Keyword("premises".into()) {
+        let premises = if self.is_keyword("premises") {
             self.next_token()?;
             self.expect_token(Token::OpenParen)?;
-            self.parse_sequence(Self::parse_step_premise, true)?
+            self.parse_sequence(|p| p.parse_step_premise(is_end_step), true)?
         } else {
             Vec::new()
         };
 
-        let args = if self.current_token == Token::Keyword("args".into()) {
+        let args = if self.is_keyword("args") {
             self.next_token()?;
             self.expect_token(Token::OpenParen)?;
 
@@ -1318,10 +983,10 @@ impl<'p, 's> Parser<'p, 's> {
 
         // For some rules (notably the `subproof` rule), there is also a `:discharge` attribute that
         // takes a series of command ids, in addition to the regular premises
-        let discharge = if self.current_token == Token::Keyword("discharge".into()) {
+        let discharge = if self.is_keyword("discharge") {
             self.next_token()?;
             self.expect_token(Token::OpenParen)?;
-            self.parse_sequence(|p| p.parse_discharge_premise(&id), true)?
+            self.parse_sequence(|p| p.parse_discharge_premise(id), true)?
         } else {
             Vec::new()
         };
@@ -1329,26 +994,37 @@ impl<'p, 's> Parser<'p, 's> {
         self.ignore_remaining_attributes()?;
         self.expect_token(Token::CloseParen)?;
 
-        Ok(ProofStep {
-            id,
+        let step = ProofStep {
+            id: id.to_owned(),
             clause,
             rule,
             premises,
             args,
             discharge,
-        })
+        };
+        Ok((id, step))
     }
 
     /// Parses a premise for a `step` command. This already converts it into the depth and command
-    /// index used to reference commands in the AST.
-    fn parse_step_premise(&mut self) -> CarcaraResult<(usize, usize)> {
+    /// index used to reference commands in the AST. `is_end_step` must be `true` if the step ends
+    /// a subproof.
+    fn parse_step_premise(&mut self, is_end_step: bool) -> CarcaraResult<(usize, usize)> {
         let position = self.current_position;
         let id = HashCache::new(self.expect_symbol()?);
-        self.state
-            .step_ids
-            .get_with_depth(&id)
-            .map(|(d, &i)| (d, i))
-            .ok_or_else(|| self.err(ParserError::UndefinedStepId(id.unwrap()), position))
+        let Some((depth, &index)) = self.state.step_ids.get_with_depth(&id) else {
+            return Err(self.err(
+                ParserError::UndefinedStepId(id.unwrap().to_owned()),
+                position,
+            ));
+        };
+
+        // The step that ends a subproof is in the outer scope, so it can't use the commands inside
+        // the subproof as premises
+        if is_end_step && depth == self.state.step_ids.height() - 1 {
+            let error = ParserError::PremiseInsideClosedSubproof(id.unwrap().to_owned());
+            return Err(self.err(error, position));
+        }
+        Ok((depth, index))
     }
 
     /// Parses an argument for the `:discharge` attribute.
@@ -1360,15 +1036,20 @@ impl<'p, 's> Parser<'p, 's> {
     fn parse_discharge_premise(&mut self, root_id: &str) -> CarcaraResult<(usize, usize)> {
         let position = self.current_position;
         let id = self.expect_symbol()?;
-        let absolute_id = format!("{}.{}", root_id, &id);
+        let absolute_id = format!("{}.{}", root_id, id);
         let id = HashCache::new(id);
-        let absolute_id = HashCache::new(absolute_id);
+        let absolute_id = HashCache::new(absolute_id.as_str());
         self.state
             .step_ids
             .get_with_depth(&absolute_id)
             .or_else(|| self.state.step_ids.get_with_depth(&id))
             .map(|(d, &i)| (d, i))
-            .ok_or_else(|| self.err(ParserError::UndefinedStepId(id.unwrap()), position))
+            .ok_or_else(|| {
+                self.err(
+                    ParserError::UndefinedStepId(id.unwrap().to_owned()),
+                    position,
+                )
+            })
     }
 
     /// Parses an `anchor` proof command. This method assumes that the `(` and `anchor` tokens were
@@ -1376,15 +1057,15 @@ impl<'p, 's> Parser<'p, 's> {
     ///
     /// In order to parse the subproof arguments, this method pushes a new scope into the symbol
     /// table which must be removed after parsing the subproof.
-    fn parse_anchor_command(&mut self) -> CarcaraResult<(String, Vec<AnchorArg>)> {
-        self.expect_token(Token::Keyword("step".into()))?;
+    fn parse_anchor_command(&mut self) -> CarcaraResult<(&'s str, Vec<AnchorArg>)> {
+        self.expect_keyword("step")?;
         let end_step_id = self.expect_symbol()?;
 
         // We have to push a new scope into the symbol table in order to parse the subproof
         // arguments
         self.state.symbol_table.push_scope();
 
-        let args = if self.current_token == Token::Keyword("args".into()) {
+        let args = if self.is_keyword("args") {
             self.next_token()?;
             self.expect_token(Token::OpenParen)?;
             self.parse_sequence(Parser::parse_anchor_argument, true)?
@@ -1400,7 +1081,7 @@ impl<'p, 's> Parser<'p, 's> {
     /// the form `(<symbol> <sort>)` or an assignment, of the form `(:= (<symbol> <sort>) <term>)`.
     fn parse_anchor_argument(&mut self) -> CarcaraResult<AnchorArg> {
         self.expect_token(Token::OpenParen)?;
-        Ok(if self.current_token == Token::Keyword("=".into()) {
+        Ok(if self.is_keyword("=") {
             self.next_token()?;
 
             // To make Carcara more robust to recent changes in the Alethe format, we support
@@ -1419,21 +1100,21 @@ impl<'p, 's> Parser<'p, 's> {
                     let value = self.parse_term_expecting_sort(&sort)?;
                     (var, value, sort)
                 };
-            self.declare_symbol(var.clone(), sort.clone());
+            self.declare_symbol(var, sort.clone());
             self.expect_token(Token::CloseParen)?;
-            AnchorArg::Assign((var, sort), value)
+            AnchorArg::Assign((var.to_owned(), sort), value)
         } else {
             let symbol = self.expect_symbol()?;
             let sort = self.parse_sort()?;
-            self.declare_symbol(symbol.clone(), sort.clone());
+            self.declare_symbol(symbol, sort.clone());
             self.expect_token(Token::CloseParen)?;
-            AnchorArg::Variable((symbol, sort))
+            AnchorArg::Variable((symbol.to_owned(), sort))
         })
     }
 
     /// Parses a `declare-fun` proof command. Returns the function name and its sort. This method
     /// assumes that the `(` and `declare-fun` tokens were already consumed.
-    fn parse_declare_fun(&mut self) -> CarcaraResult<(String, Rc<Sort>)> {
+    fn parse_declare_fun(&mut self) -> CarcaraResult<(&'s str, Rc<Sort>)> {
         let name = self.expect_symbol()?;
         let sort = {
             self.expect_token(Token::OpenParen)?;
@@ -1451,14 +1132,14 @@ impl<'p, 's> Parser<'p, 's> {
 
     /// Parses a declare-sort proof command. Returns the sort name and its arity. This method
     /// assumes that the `(` and `declare-sort` tokens were already consumed.
-    fn parse_declare_sort(&mut self) -> CarcaraResult<(String, usize)> {
-        let name = self.expect_symbol()?;
+    fn parse_declare_sort(&mut self) -> CarcaraResult<(&'s str, usize)> {
+        let name = self.expect_new_sort_name()?;
         let arity_pos = self.current_position;
         let arity = self.expect_numeral()?;
         self.expect_token(Token::CloseParen)?;
         let arity = arity
             .to_usize()
-            .ok_or(self.err(ParserError::InvalidSortArity(arity), arity_pos))?;
+            .ok_or_else(|| self.err(ParserError::InvalidSortArity(arity), arity_pos))?;
         Ok((name, arity))
     }
 
@@ -1467,7 +1148,7 @@ impl<'p, 's> Parser<'p, 's> {
     fn parse_function_dec(
         &mut self,
         consume_parens: bool,
-    ) -> CarcaraResult<(String, Vec<SortedVar>, Rc<Sort>)> {
+    ) -> CarcaraResult<(&'s str, Vec<(&'s str, Rc<Sort>)>, Rc<Sort>)> {
         if consume_parens {
             self.expect_token(Token::OpenParen)?;
         }
@@ -1483,14 +1164,14 @@ impl<'p, 's> Parser<'p, 's> {
 
     /// Parses a `define-fun` proof command. Returns the function name and its definition. This
     /// method assumes that the `(` and `define-fun` tokens were already consumed.
-    fn parse_define_fun(&mut self) -> CarcaraResult<(String, FunctionDef)> {
+    fn parse_define_fun(&mut self) -> CarcaraResult<(&'s str, FunctionDef<'s>)> {
         let (name, params, return_sort) = self.parse_function_dec(false)?;
 
         // In order to correctly parse the function body, we push a new scope to the symbol table
         // and add the functions arguments to it.
         self.state.symbol_table.push_scope();
         for (var, sort) in &params {
-            self.declare_symbol(var.clone(), sort.clone());
+            self.declare_symbol(var, sort.clone());
         }
         let body = self.parse_term_expecting_sort(&return_sort)?;
         self.state.symbol_table.pop_scope();
@@ -1501,18 +1182,21 @@ impl<'p, 's> Parser<'p, 's> {
     }
 
     /// Adds the premise corresponding to a `define-fun-rec` function definition.
-    fn add_define_fun_rec_premise(&mut self, name: String, params: Vec<SortedVar>, body: Rc<Term>) {
+    fn add_define_fun_rec_premise(
+        &mut self,
+        name: &'s str,
+        params: Vec<(&'s str, Rc<Sort>)>,
+        body: Rc<Term>,
+    ) {
         let application = {
             let cached = HashCache::new(name);
-            let func_sort = self.state.symbol_table.get(&cached).unwrap();
-            let name = cached.unwrap();
-            let func_term = self.pool.add((name, func_sort.clone()).into());
+            let func_term = self.state.symbol_table.get(&cached).unwrap().1.clone();
             if params.is_empty() {
                 func_term
             } else {
                 let args = params
                     .iter()
-                    .map(|var| self.pool.add(var.clone().into()))
+                    .map(|(name, sort)| self.pool.add(Term::new_var(*name, sort.clone())))
                     .collect();
                 self.pool.add(Term::App(func_term, args))
             }
@@ -1521,7 +1205,12 @@ impl<'p, 's> Parser<'p, 's> {
         let premise = if params.is_empty() {
             equality_term
         } else {
-            let bindings = BindingList(params);
+            let bindings = BindingList(
+                params
+                    .into_iter()
+                    .map(|(name, sort)| (name.to_owned(), sort))
+                    .collect(),
+            );
             self.pool
                 .add(Term::Binder(Binder::Forall, bindings, equality_term))
         };
@@ -1547,7 +1236,7 @@ impl<'p, 's> Parser<'p, 's> {
                 param_sorts.push(return_sort.clone());
                 self.pool.add_sort(Sort::Function(param_sorts))
             };
-            self.declare_symbol(name.clone(), sort);
+            self.declare_symbol(name, sort);
         }
 
         if is_multiple {
@@ -1556,7 +1245,7 @@ impl<'p, 's> Parser<'p, 's> {
         for (name, params, return_sort) in declarations {
             self.state.symbol_table.push_scope();
             for (var, sort) in &params {
-                self.declare_symbol(var.clone(), sort.clone());
+                self.declare_symbol(var, sort.clone());
             }
             let body = self.parse_term_expecting_sort(&return_sort)?;
             self.state.symbol_table.pop_scope();
@@ -1573,18 +1262,23 @@ impl<'p, 's> Parser<'p, 's> {
 
     /// Parses a `define-sort` proof command. Returns the sort name and its definition. This method
     /// assumes that the `(` and `define-sort` tokens were already consumed.
-    fn parse_define_sort(&mut self) -> CarcaraResult<(String, SortDef)> {
-        let name = self.expect_symbol()?;
+    fn parse_define_sort(&mut self) -> CarcaraResult<(&'s str, SortDef)> {
+        let name = self.expect_new_sort_name()?;
         self.expect_token(Token::OpenParen)?;
-        let params = self.parse_sequence(Self::expect_symbol, false)?;
 
         // In order to correctly parse the sort definition, we push a new scope to the symbol table
         // and add the sort parameters to it.
         self.state.symbol_table.push_scope();
-        for s in &params {
-            let sort = self.pool.add_sort(Sort::Type);
-            self.declare_symbol(s.clone(), sort);
-        }
+        let params = self.parse_sequence(
+            |p| {
+                let name = p.expect_symbol()?;
+                let sort = p.pool.add_sort(Sort::Type);
+                p.declare_symbol(name, sort);
+                Ok(name.to_owned())
+            },
+            false,
+        )?;
+
         let body = self.parse_sort()?;
         self.state.symbol_table.pop_scope();
 
@@ -1601,7 +1295,7 @@ impl<'p, 's> Parser<'p, 's> {
     }
 
     /// Parses a sorted variable of the form `(<symbol> <sort>)`.
-    fn parse_sorted_var(&mut self) -> CarcaraResult<SortedVar> {
+    fn parse_sorted_var(&mut self) -> CarcaraResult<(&'s str, Rc<Sort>)> {
         self.expect_token(Token::OpenParen)?;
         let symbol = self.expect_symbol()?;
         let sort = self.parse_sort()?;
@@ -1619,20 +1313,22 @@ impl<'p, 's> Parser<'p, 's> {
             (Token::String(s), _) => Term::new_string(s),
             (Token::Symbol(s), pos) => {
                 // Check to see if there is a nullary function defined with this name
-                return if let Some(func) = self.state.function_defs.get(&s) {
+                return if let Some(func) = self.state.function_defs.get(s) {
                     func.apply(self.pool, Vec::new())
                         .map_err(|err| self.err(err, pos))
-                } else if let Ok(op) = Operator::from_str(&s) {
-                    let args = Vec::new();
-
-                    self.make_op(op, args).map_err(|err| self.err(err, pos))
+                } else if let Ok(op) = Operator::from_str(s)
+                    // Declared symbols shadow built-in operators
+                    && self.get_symbol(s).is_none()
+                {
+                    self.make_op(op, Vec::new())
+                        .map_err(|err| self.err(err, pos))
                 } else {
                     self.make_var(s).map_err(|err| self.err(err, pos))
                 };
             }
             (Token::OpenParen, _) => return self.parse_application(),
             (other, pos) => {
-                return Err(self.err(ParserError::UnexpectedToken(other), pos));
+                return Err(self.err(ParserError::UnexpectedToken(other.to_string()), pos));
             }
         };
         Ok(self.pool.add(term))
@@ -1654,15 +1350,15 @@ impl<'p, 's> Parser<'p, 's> {
         self.state.symbol_table.push_scope();
         let bindings = if binder == Binder::Choice {
             let (var, sort) = self.parse_sorted_var()?;
-            self.declare_symbol(var.clone(), sort.clone());
+            self.declare_symbol(var, sort.clone());
             self.expect_token(Token::CloseParen)?;
-            BindingList(vec![(var, sort)])
+            BindingList(vec![(var.to_owned(), sort)])
         } else {
             BindingList(self.parse_sequence(
                 |p| {
                     let (var, sort) = p.parse_sorted_var()?;
-                    p.declare_symbol(var.clone(), sort.clone());
-                    Ok((var, sort))
+                    p.declare_symbol(var, sort.clone());
+                    Ok((var.to_owned(), sort))
                 },
                 true,
             )?)
@@ -1678,7 +1374,7 @@ impl<'p, 's> Parser<'p, 's> {
 
     /// Parses a `let` term. This method assumes that the `(` and `let` tokens were already
     /// consumed.
-    fn parse_let_term(&mut self) -> CarcaraResult<Rc<Term>> {
+    fn parse_let_term(&mut self, expand: bool) -> CarcaraResult<Rc<Term>> {
         self.expect_token(Token::OpenParen)?;
 
         // Since the let binding semantics is *simultaneous*, we first parse all bindings, and only
@@ -1697,7 +1393,7 @@ impl<'p, 's> Parser<'p, 's> {
         self.state.symbol_table.push_scope();
         for (name, value) in &bindings {
             let sort = self.pool.sort(value);
-            self.declare_symbol(name.clone(), sort);
+            self.declare_symbol(name, sort);
         }
 
         let inner = self.parse_term()?;
@@ -1705,7 +1401,7 @@ impl<'p, 's> Parser<'p, 's> {
 
         self.state.symbol_table.pop_scope();
 
-        if self.config.expand_lets {
+        if expand {
             let substitution = bindings
                 .into_iter()
                 .map(|(name, value)| {
@@ -1720,6 +1416,10 @@ impl<'p, 's> Parser<'p, 's> {
 
             Ok(result)
         } else {
+            let bindings = bindings
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect();
             Ok(self.pool.add(Term::Let(BindingList(bindings), inner)))
         }
     }
@@ -1733,8 +1433,8 @@ impl<'p, 's> Parser<'p, 's> {
         let inner = self.parse_term()?;
         self.parse_sequence(
             |p| {
-                let attribute = p.expect_keyword()?;
-                match attribute.as_str() {
+                let attribute = p.expect_any_keyword()?;
+                match attribute {
                     "named" => {
                         // If the term has a `:named` attribute, we introduce a new nullary function
                         // definition that maps the name to the term
@@ -1774,188 +1474,46 @@ impl<'p, 's> Parser<'p, 's> {
     fn parse_indexed_operator(&mut self) -> CarcaraResult<(ParamOperator, Vec<Rc<Term>>)> {
         let op_symbol = self.expect_symbol()?;
 
-        if let Some(value) = op_symbol.strip_prefix("bv") {
-            let parsed_value = value.parse::<Integer>().unwrap();
-            let args = self.parse_sequence(Self::parse_term, true)?;
-            let mut constant_args = Vec::new();
-            for arg in args {
-                if let Some(i) = arg.as_signed_integer() {
-                    constant_args.push(self.pool.add(Term::Const(Constant::Integer(i))));
-                } else {
-                    return Err(self.err(
-                        ParserError::ExpectedIntegerConstant(arg.clone()),
-                        self.current_position,
-                    ));
-                }
-            }
-            constant_args.insert(
-                0,
-                self.pool.add(Term::Const(Constant::Integer(parsed_value))),
-            );
-            return Ok((ParamOperator::BvConst, constant_args));
+        // In `(_ bvN w)`, the constant's value is part of the symbol
+        if let Some(value) = op_symbol.strip_prefix("bv")
+            && !value.is_empty()
+            && value.chars().all(|c| c.is_ascii_digit())
+        {
+            let value = self
+                .pool
+                .add(Term::new_int(value.parse::<Integer>().unwrap()));
+            let mut op_args = vec![value];
+            op_args.extend(self.parse_indexed_op_args()?);
+            return Ok((ParamOperator::BvConst, op_args));
         }
-        let op = ParamOperator::from_str(op_symbol.as_str()).map_err(|_| {
+
+        let op = ParamOperator::from_str(op_symbol).map_err(|_| {
             self.err(
-                ParserError::InvalidIndexedOp(op_symbol),
+                ParserError::InvalidIndexedOp(op_symbol.to_owned()),
                 self.current_position,
             )
         })?;
         if op == ParamOperator::Tester {
             let cons = self.parse_term()?;
             self.expect_token(Token::CloseParen)?;
-            let args = vec![cons.clone()];
-            return Ok((op, args));
+            return Ok((op, vec![cons]));
         }
+        Ok((op, self.parse_indexed_op_args()?))
+    }
+
+    /// Parses the `op_args` of an indexed operator, up to the closing parenthesis. Each argument
+    /// must be an integer constant.
+    fn parse_indexed_op_args(&mut self) -> CarcaraResult<Vec<Rc<Term>>> {
         let args = self.parse_sequence(Self::parse_term, true)?;
-        let mut constant_args = Vec::new();
+        let mut result = Vec::with_capacity(args.len());
         for arg in args {
-            if let Some(i) = arg.as_signed_integer() {
-                constant_args.push(self.pool.add(Term::Const(Constant::Integer(i))));
-            } else {
-                return Err(self.err(
-                    ParserError::ExpectedIntegerConstant(arg.clone()),
-                    self.current_position,
-                ));
-            }
+            let Some(i) = arg.as_signed_integer() else {
+                let e = ParserError::ExpectedIntegerConstant(arg);
+                return Err(self.err(e, self.current_position));
+            };
+            result.push(self.pool.add(Term::new_int(i)));
         }
-        Ok((op, constant_args))
-    }
-
-    /// Constructs, check operation arguments and sort checks an indexed operation term.
-    fn make_indexed_op(
-        &mut self,
-        op: ParamOperator,
-        op_args: Vec<Rc<Term>>,
-        args: Vec<Rc<Term>>,
-    ) -> Result<Rc<Term>, ParserError> {
-        let sorts: Vec<_> = args.iter().map(|t| self.pool.sort(t)).collect();
-        let op_sorts: Vec<_> = op_args.iter().map(|t| self.pool.sort(t)).collect();
-        match &op {
-            ParamOperator::BvConst => {
-                assert_num_args(&op_args, 2)?;
-                assert_num_args(&args, 0)?;
-                let value = op_args[0].as_integer().unwrap();
-                let width_value = op_args[1].as_integer().unwrap();
-
-                if value < 0 {
-                    return Err(ParserError::WrongValueOfArgs((0..).into(), value));
-                }
-                let width = width_value.to_usize().ok_or_else(|| {
-                    ParserError::WrongValueOfArgs((1..).into(), width_value.clone())
-                })?;
-                if width == 0 {
-                    return Err(ParserError::WrongValueOfArgs((1..).into(), width_value));
-                }
-                return Ok(self.pool.add(Term::Const(Constant::BitVec(value, width))));
-            }
-            ParamOperator::BvExtract => {
-                /*
-                ((_ extract i j) (_ BitVec m) (_ BitVec n))
-
-                where
-                - i, j, m, n are numerals
-                - m > i ≥ j ≥ 0,
-                - n = i - j + 1
-                 */
-                assert_num_args(&op_args, 2)?;
-                assert_num_args(&args, 1)?;
-                if !sorts[0].is_bitvec() {
-                    return Err(ParserError::ExpectedBvSort(sorts[0].clone()));
-                }
-
-                for s in &op_sorts {
-                    self.check_sort_eq(&Sort::Int, s)?;
-                }
-
-                assert_indexed_op_args_value(&op_args, 0..)?;
-                let i = op_args[0].as_integer().as_ref().and_then(Integer::to_usize);
-                let j = op_args[1].as_integer().as_ref().and_then(Integer::to_usize);
-
-                // j >= 0 is ensured by the parser. We need to ensure that m > i && i >= j, if they
-                // are all statically known
-                if let (Some(i), Some(j), Sort::BitVec(m)) = (i, j, sorts[0].as_ref())
-                    && !(*m > i && i >= j)
-                {
-                    return Err(ParserError::InvalidExtractArgs(i, j, *m));
-                }
-            }
-            ParamOperator::IntToBv => {
-                assert_num_args(&op_args, 1)?;
-                assert_num_args(&args, 1)?;
-                self.check_sort_eq(&Sort::Int, &op_sorts[0])?;
-                self.check_sort_eq(&Sort::Int, &sorts[0])?;
-            }
-            ParamOperator::BvBitOf
-            | ParamOperator::BvIntOf
-            | ParamOperator::ZeroExtend
-            | ParamOperator::SignExtend
-            | ParamOperator::RotateLeft
-            | ParamOperator::RotateRight
-            | ParamOperator::Repeat => {
-                assert_num_args(&op_args, 1)?;
-                assert_num_args(&args, 1)?;
-                self.check_sort_eq(&Sort::Int, &op_sorts[0])?;
-                if !sorts[0].is_bitvec() {
-                    return Err(ParserError::ExpectedBvSort(sorts[0].clone()));
-                }
-                assert_indexed_op_args_value(&op_args, 0..)?;
-            }
-            ParamOperator::RePower => {
-                assert_num_args(&op_args, 1)?;
-                assert_num_args(&args, 1)?;
-                self.check_sort_eq(&Sort::Int, &op_sorts[0])?;
-                self.check_sort_eq(&Sort::RegLan, &sorts[0])?;
-                assert_indexed_op_args_value(&op_args, 0..)?;
-            }
-            ParamOperator::ReLoop => {
-                assert_num_args(&op_args, 2)?;
-                assert_num_args(&args, 1)?;
-                for s in &op_sorts {
-                    self.check_sort_eq(&Sort::Int, s)?;
-                }
-                self.check_sort_eq(&Sort::RegLan, &sorts[0])?;
-                assert_indexed_op_args_value(&op_args, 0..)?;
-            }
-            ParamOperator::Tester => {} // TODO
-            ParamOperator::TupleSelect => {
-                assert_num_args(&op_args, 1)?;
-                assert_num_args(&args, 1)?;
-                if op_args[0]
-                    .as_integer()
-                    .as_ref()
-                    .and_then(Integer::to_usize)
-                    .is_none()
-                {
-                    return Err(ParserError::ExpectedIntegerConstant(op_args[0].clone()));
-                }
-                let Sort::Tuple(elems) = sorts[0].as_ref() else {
-                    return Err(ParserError::ExpectedTupleSort(sorts[0].clone()));
-                };
-                assert_indexed_op_args_value(&op_args, ..elems.len())?;
-            }
-        }
-        Ok(self.pool.add(Term::ParamOp { op, op_args, args }))
-    }
-
-    /// Constructs and sort checks a qualified operation term
-    fn make_qualified_op(
-        &mut self,
-        op: QualifiedOperator,
-        sort: Rc<Sort>,
-        args: Vec<Rc<Term>>,
-    ) -> Result<Rc<Term>, ParserError> {
-        let sorts: Vec<_> = args.iter().map(|t| self.pool.sort(t)).collect();
-        match op {
-            QualifiedOperator::Const => {
-                assert_num_args(&args, 1)?;
-                self.check_array_sort(None, Some(&sorts[0]), &sort)?;
-            }
-            QualifiedOperator::SetEmpty | QualifiedOperator::SetUniverse => {
-                assert_num_args(&args, 0)?;
-                check_set_sort(&sort)?;
-            }
-        }
-        Ok(self.pool.add(Term::AsOp(op, sort, args)))
+        Ok(result)
     }
 
     /// Parses any term that starts with `(`, that is, any term that is not a constant or a
@@ -1973,14 +1531,14 @@ impl<'p, 's> Parser<'p, 's> {
                     }
                     Reserved::As => {
                         let op_symbol = self.expect_symbol()?;
-                        if let Ok(op) = QualifiedOperator::from_str(op_symbol.as_str()) {
+                        if let Ok(op) = QualifiedOperator::from_str(op_symbol) {
                             let sort = self.parse_sort()?;
                             self.expect_token(Token::CloseParen)?;
                             self.make_qualified_op(op, sort, Vec::new())
                                 .map_err(|err| self.err(err, head_pos))
                         } else {
                             let var = self
-                                .make_var(op_symbol.clone())
+                                .make_var(op_symbol)
                                 .map_err(|err| self.err(err, self.current_position))?;
                             let var_sort = self.pool.sort(&var);
                             if var_sort.is_par() {
@@ -1991,7 +1549,7 @@ impl<'p, 's> Parser<'p, 's> {
                                 Ok(self.pool.add(Term::new_var(op_symbol, sort)))
                             } else {
                                 Err(self.err(
-                                    ParserError::InvalidQualifiedOp(op_symbol),
+                                    ParserError::InvalidQualifiedOp(op_symbol.to_owned()),
                                     self.current_position,
                                 ))
                             }
@@ -2003,17 +1561,32 @@ impl<'p, 's> Parser<'p, 's> {
                     Reserved::Choice => self.parse_binder(Binder::Choice),
                     Reserved::Lambda => self.parse_binder(Binder::Lambda),
                     Reserved::Bang => self.parse_annotated_term(),
-                    Reserved::Let => self.parse_let_term(),
+                    Reserved::Let => self.parse_let_term(self.config.expand_lets),
                     Reserved::Cl => {
                         let args = self.parse_sequence(Self::parse_term, false)?;
                         self.make_op(Operator::Cl, args)
                             .map_err(|err| self.err(err, head_pos))
                     }
-                    _ => Err(self.err(
-                        ParserError::UnexpectedToken(Token::ReservedWord(reserved)),
-                        head_pos,
-                    )),
+                    _ => {
+                        Err(self.err(ParserError::UnexpectedToken(reserved.to_string()), head_pos))
+                    }
                 }
+            }
+            Token::Symbol(s) if self.state.function_defs.contains_key(s) => {
+                let head_pos = self.current_position;
+                let func_name = self.expect_symbol()?;
+                let args = self.parse_sequence(Self::parse_term, true)?;
+                let func = &self.state.function_defs[&func_name];
+
+                func.apply(self.pool, args)
+                    .map_err(|err| self.err(err, head_pos))
+            }
+            // Declared symbols shadow built-in operators
+            Token::Symbol(s) if self.get_symbol(s).is_some() => {
+                let func = self.parse_term()?;
+                let args = self.parse_sequence(Self::parse_term, true)?;
+                self.make_app(func, args)
+                    .map_err(|err| self.err(err, head_pos))
             }
             // Here, I would like to use an `if let` guard, like:
             //
@@ -2035,59 +1608,19 @@ impl<'p, 's> Parser<'p, 's> {
                 let op = ParamOperator::from_str(s).unwrap();
                 self.next_token()?;
                 let mut op_args = self.parse_sequence(Self::parse_term, true)?;
+                assert_num_args(&op_args, op.num_op_args()..)
+                    .map_err(|err| self.err(err, head_pos))?;
                 let args = op_args.split_off(op.num_op_args());
                 self.make_indexed_op(op, op_args, args)
                     .map_err(|err| self.err(err, head_pos))
             }
-            Token::Symbol(s) if s == "eo" => {
-                // "Let" constructions unfold
-                self.expect_token(Token::Symbol("eo".to_owned()))?;
-                self.expect_keyword()?;
-                self.expect_token(Token::Keyword("define".to_owned()))?;
-                self.expect_token(Token::OpenParen)?;
-                let args = self.parse_sequence(
-                    |parser| {
-                        parser.expect_token(Token::OpenParen)?;
-                        let let_arg = parser.expect_symbol()?;
-                        let body = parser.parse_term()?;
-                        parser.expect_token(Token::CloseParen)?;
-                        Ok((let_arg, body))
-                    },
-                    true,
-                )?;
+            Token::Symbol(s) if *s == "eo" => {
+                self.expect_token(Token::Symbol("eo"))?;
+                self.expect_token(Token::Keyword(""))?;
+                self.expect_token(Token::Keyword("define"))?;
 
-                self.state.symbol_table.push_scope();
-                for (name, value) in &args {
-                    let sort = self.pool.sort(value);
-                    self.declare_symbol(name.clone(), sort);
-                }
-
-                let inner = self.parse_term()?;
-                self.expect_token(Token::CloseParen)?;
-
-                self.state.symbol_table.pop_scope();
-                let substitution = args
-                    .into_iter()
-                    .map(|(name, value)| {
-                        let var = Term::new_var(name, self.pool.sort(&value));
-                        (self.pool.add(var), value)
-                    })
-                    .collect();
-
-                let result = Substitution::new(self.pool, substitution)
-                    .unwrap()
-                    .apply(self.pool, &inner);
-
-                Ok(result)
-            }
-            Token::Symbol(s) if self.state.function_defs.contains_key(s) => {
-                let head_pos = self.current_position;
-                let func_name = self.expect_symbol()?;
-                let args = self.parse_sequence(Self::parse_term, true)?;
-                let func = &self.state.function_defs[&func_name];
-
-                func.apply(self.pool, args)
-                    .map_err(|err| self.err(err, head_pos))
+                // `eo::define` is basically an alias to `let`, but always expands
+                self.parse_let_term(true)
             }
             Token::OpenParen => {
                 self.next_token()?;
@@ -2102,7 +1635,7 @@ impl<'p, 's> Parser<'p, 's> {
                     Token::ReservedWord(Reserved::As) => {
                         self.next_token()?;
                         let op_symbol = self.expect_symbol()?;
-                        if let Ok(op) = QualifiedOperator::from_str(op_symbol.as_str()) {
+                        if let Ok(op) = QualifiedOperator::from_str(op_symbol) {
                             let sort = self.parse_sort()?;
                             self.expect_token(Token::CloseParen)?;
                             let args = self.parse_sequence(Self::parse_term, true)?;
@@ -2110,10 +1643,10 @@ impl<'p, 's> Parser<'p, 's> {
                                 .map_err(|err| self.err(err, head_pos))
                         } else {
                             let var = self
-                                .make_var(op_symbol.clone())
+                                .make_var(op_symbol)
                                 .map_err(|err| self.err(err, self.current_position))?;
                             let var_sort = self.pool.sort(&var);
-                            if let Sort::Par(_, f_sort) = var_sort.as_ref()
+                            if let Sort::Par(vars, f_sort) = var_sort.as_ref()
                                 && let Sort::Function(sorts) = f_sort.as_ref()
                             {
                                 let sort = self.parse_sort()?;
@@ -2121,7 +1654,7 @@ impl<'p, 's> Parser<'p, 's> {
                                 // unify return sort with as_sort
                                 let ret_sort = sorts.last().unwrap();
                                 let mut map = RapidHashMap::new();
-                                if !ret_sort.is_compatible_with_map(&sort, &mut map) {
+                                if !ret_sort.match_with(vars, &sort, &mut map) {
                                     return Err(self.err(
                                         ParserError::IncompatibleSorts(
                                             ret_sort.clone(),
@@ -2140,7 +1673,7 @@ impl<'p, 's> Parser<'p, 's> {
                                     .map_err(|err| self.err(err, head_pos));
                             }
                             Err(self.err(
-                                ParserError::InvalidQualifiedOp(op_symbol),
+                                ParserError::InvalidQualifiedOp(op_symbol.to_owned()),
                                 self.current_position,
                             ))
                         }
@@ -2162,8 +1695,12 @@ impl<'p, 's> Parser<'p, 's> {
         }
     }
 
-    fn make_sort(&mut self, name: String, args: Vec<Rc<Sort>>) -> Result<Rc<Sort>, ParserError> {
-        let sort = match name.as_str() {
+    fn make_sort(&mut self, name: &'s str, args: Vec<Rc<Sort>>) -> Result<Rc<Sort>, ParserError> {
+        // Declared sorts shadow built-in sorts from the sets and relations extension
+        let is_declared = self.state.sort_declarations.contains_key(&name)
+            || self.state.datatype_declarations.get(&name).is_some()
+            || self.state.sort_defs.contains_key(&name);
+        let sort = match name {
             "->" => Sort::Function(args),
             "Bool" | "Int" | "Real" | "String" | "RegLan" | "Type" if !args.is_empty() => {
                 return Err(ParserError::WrongNumberOfArgs(0.into(), args.len()));
@@ -2185,19 +1722,19 @@ impl<'p, 's> Parser<'p, 's> {
             },
 
             // From sets and relations extension
-            "Set" => {
+            "Set" if !is_declared => {
                 assert_num_args(&args, 1)?;
                 Sort::Set(args[0].clone())
             }
-            "Tuple" => {
+            "Tuple" if !is_declared => {
                 assert_num_args(&args, 1..)?;
                 Sort::Tuple(args)
             }
-            "UnitTuple" => {
+            "UnitTuple" if !is_declared => {
                 assert_num_args(&args, 0)?;
                 Sort::Tuple(Vec::new())
             }
-            "Relation" => {
+            "Relation" if !is_declared => {
                 assert_num_args(&args, 1..)?;
                 Sort::Set(self.pool.add_sort(Sort::Tuple(args)))
             }
@@ -2234,7 +1771,7 @@ impl<'p, 's> Parser<'p, 's> {
             other if self.state.datatype_declarations.get(other).is_some() => {
                 let arity = self.state.datatype_declarations.get(other).unwrap();
                 if *arity == args.len() {
-                    Sort::Datatype { name: name.into_boxed_str(), args }
+                    Sort::Datatype { name: name.into(), args }
                 } else {
                     return Err(ParserError::WrongNumberOfArgs((*arity).into(), args.len()));
                 }
@@ -2242,39 +1779,44 @@ impl<'p, 's> Parser<'p, 's> {
 
             // Sort declaration, from `declare-sort`
             other if self.state.sort_declarations.contains_key(other) => {
-                let arity = &self.state.sort_declarations[other];
+                let (arity, cached) = &self.state.sort_declarations[other];
                 if *arity == args.len() {
-                    Sort::Atom(name.into_boxed_str(), args.into_boxed_slice())
+                    if let Some(cached) = cached {
+                        return Ok(cached.clone());
+                    }
+                    Sort::Atom(name.into(), args.into_boxed_slice())
                 } else {
                     return Err(ParserError::WrongNumberOfArgs((*arity).into(), args.len()));
                 }
             }
 
             // Unknown
-            _ => return Err(ParserError::UndefinedSort(name)),
+            _ => return Err(ParserError::UndefinedSort(name.to_owned())),
         };
         Ok(self.pool.add_sort(sort))
     }
 
     fn make_indexed_sort(
         &mut self,
-        name: String,
+        name: &str,
         args: Vec<Rc<Term>>,
     ) -> Result<Rc<Sort>, ParserError> {
-        match name.as_str() {
+        match name {
             "BitVec" => {
                 if args.len() != 1 {
                     return Err(ParserError::WrongNumberOfArgs(1.into(), args.len()));
                 }
                 let sort = if let Some(width) = args[0].as_integer() {
-                    Sort::BitVec(width.to_usize().unwrap())
-                } else {
-                    // TODO: used to be an error. maybe still should be an error outside rare files
+                    assert_indexed_op_args_value(&args, BV_WIDTH_RANGE)?;
+                    Sort::BitVec(width.to_u32().unwrap())
+                } else if self.config.allow_parametric_bitvec_widths {
                     Sort::ParamBitVec
+                } else {
+                    return Err(ParserError::ExpectedIntegerConstant(args[0].clone()));
                 };
                 Ok(self.pool.add_sort(sort))
             }
-            _ => Err(ParserError::UndefinedSort(name)),
+            _ => Err(ParserError::UndefinedSort(name.to_owned())),
         }
     }
 
@@ -2305,7 +1847,7 @@ impl<'p, 's> Parser<'p, 's> {
                 (name, args)
             }
             other => {
-                return Err(self.err(ParserError::UnexpectedToken(other), pos));
+                return Err(self.err(ParserError::UnexpectedToken(other.to_string()), pos));
             }
         };
         self.make_sort(name, args).map_err(|e| self.err(e, pos))

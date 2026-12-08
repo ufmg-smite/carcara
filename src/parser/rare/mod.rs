@@ -26,12 +26,12 @@ impl<'p, 's> Parser<'p, 's> {
         let sort = self.parse_sort()?;
 
         let attribute = if let Token::Keyword(_) = self.current_token {
-            let attribute = self.expect_keyword()?;
+            let attribute = self.expect_any_keyword()?;
             if attribute == "list" {
                 AttributeParameters::List
             } else {
                 return Err(self.err(
-                    ParserError::InvalidRareArgAttribute(attribute),
+                    ParserError::InvalidRareArgAttribute(attribute.to_owned()),
                     self.current_position,
                 ));
             }
@@ -42,30 +42,20 @@ impl<'p, 's> Parser<'p, 's> {
 
         // A list parameter may occur where an individual element is expected, so its local
         // binding retains the element sort. The `:list` attribute is kept in the rule metadata.
-        self.declare_symbol(name.clone(), sort.clone());
+        self.declare_symbol(name, sort.clone());
 
-        // Accept both `T` and `@T` references for RARE type parameters declared as `Type`.
-        if matches!(sort.as_ref(), Sort::Type) {
-            let alias = if let Some(stripped) = name.strip_prefix('@') {
-                stripped.to_owned()
-            } else {
-                format!("@{name}")
-            };
-            self.declare_symbol(alias, sort.clone());
-        }
-
-        Ok((name, TypeParameter { sort, attribute }))
+        Ok((name.to_owned(), TypeParameter { sort, attribute }))
     }
 
     fn parse_rare_body(&mut self) -> CarcaraResult<Body> {
-        let attribute = self.expect_keyword()?;
-        match attribute.as_str() {
+        match self.expect_any_keyword()? {
             "conclusion" => Ok(Body::Conclusion(self.parse_term()?)),
             "args" => {
                 self.expect_token(Token::OpenParen)?;
-                Ok(Body::Args(
-                    self.parse_sequence(Parser::expect_symbol, false)?,
-                ))
+                Ok(Body::Args(self.parse_sequence(
+                    |p| Ok(p.expect_symbol()?.to_owned()),
+                    false,
+                )?))
             }
             "premises" => {
                 self.expect_token(Token::OpenParen)?;
@@ -73,8 +63,8 @@ impl<'p, 's> Parser<'p, 's> {
                     self.parse_sequence(Parser::parse_term, false)?,
                 ))
             }
-            _ => Err(self.err(
-                ParserError::InvalidRareRuleAttribute(attribute),
+            other => Err(self.err(
+                ParserError::InvalidRareRuleAttribute(other.to_owned()),
                 self.current_position,
             )),
         }
@@ -83,7 +73,7 @@ impl<'p, 's> Parser<'p, 's> {
     fn parse_rare_rule(&mut self) -> CarcaraResult<RuleDefinition> {
         self.expect_token(Token::OpenParen)?;
         self.expect_token(Token::ReservedWord(Reserved::DeclareRareRule))?;
-        let name = self.expect_symbol()?;
+        let name = self.expect_symbol()?.to_owned();
 
         self.state.symbol_table.push_scope();
         let result = (|| {

@@ -50,14 +50,14 @@ fn assume() {
         "Assume is polyequal to a premise" {
             "(assume h1 (= q p))
             (step t2 (cl (not (= q p)) r) :rule hole)
-            (step t3 (cl r) :rule resolution :premises (h1 t2))"
+            (step t3 (cl r) :rule resolution :premises (h1 t2) :args ((= q p) true))"
             ->
             "(assume h1 (= p q))
             (step h1.t1 (cl (= (= p q) (= q p))) :rule eq_symmetric)
             (step h1.t2 (cl (not (= p q)) (= q p)) :rule equiv1 :premises (h1.t1))
             (step h1.t3 (cl (= q p)) :rule resolution :premises (h1 h1.t2) :args ((= p q) true))
             (step t2 (cl (not (= q p)) r) :rule hole)
-            (step t3 (cl r) :rule resolution :premises (h1.t3 t2))",
+            (step t3 (cl r) :rule resolution :premises (h1.t3 t2) :args ((= q p) true))",
         }
     }
 }
@@ -142,6 +142,41 @@ fn bfun_elim() {
             (step t1 (cl (and (= true false) (= true true)))
                 :rule resolution :premises (t1.t3 t1.t4)
                 :args ((and (= false true) (= true true)) false))",
+        }
+    }
+}
+
+#[test]
+fn distinct_elim_orientation() {
+    test_cases! {
+        pipeline = Polyeq,
+        problem =  "
+            (declare-const a Int)
+            (declare-const b Int)
+            (declare-const c Int)
+        ",
+        "One pair flipped: the step is elaborated and the original conclusion is rederived" {
+            "(step t1 (cl (= (distinct a b c)
+                             (and (not (= a b)) (not (= c a)) (not (= b c))))) :rule distinct_elim)"
+            ->
+            "(step t1.t1 (cl (= (distinct a b c)
+                                (and (not (= a b)) (not (= a c)) (not (= b c))))) :rule distinct_elim)
+            (step t1.t2 (cl (= (= a c) (= c a))) :rule eq_symmetric)
+            (step t1.t3 (cl (= (not (= a c)) (not (= c a)))) :rule cong :premises (t1.t2))
+            (step t1.t4 (cl (= (and (not (= a b)) (not (= a c)) (not (= b c)))
+                               (and (not (= a b)) (not (= c a)) (not (= b c))))) :rule cong
+                               :premises (t1.t3))
+            (step t1 (cl (= (distinct a b c)
+                            (and (not (= a b)) (not (= c a)) (not (= b c))))) :rule trans
+                            :premises (t1.t1 t1.t4))",
+        }
+        "Binary distinct, flipped" {
+            "(step t1 (cl (= (distinct a b) (not (= b a)))) :rule distinct_elim)"
+            ->
+            "(step t1.t1 (cl (= (distinct a b) (not (= a b)))) :rule distinct_elim)
+            (step t1.t2 (cl (= (= a b) (= b a))) :rule eq_symmetric)
+            (step t1.t3 (cl (= (not (= a b)) (not (= b a)))) :rule cong :premises (t1.t2))
+            (step t1 (cl (= (distinct a b) (not (= b a)))) :rule trans :premises (t1.t1 t1.t3))",
         }
     }
 }

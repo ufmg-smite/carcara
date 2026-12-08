@@ -5,9 +5,9 @@ use super::{
 use crate::{
     ast::{
         Binder, Operator, Rc, Sort, SortedVar, Substitution, Term, build_term, match_term,
-        match_term_err, pool::TermPool,
+        match_term_err, pool::Pool,
     },
-    checker::error::QuantifierError,
+    checker::error::{QuantifierError, err, rassert},
     utils::DedupIterator,
 };
 use indexmap::{IndexMap, IndexSet};
@@ -59,11 +59,7 @@ pub fn qnt_join(RuleArgs { conclusion, .. }: RuleArgs) -> RuleResult {
     let combined = bindings_1.iter().chain(bindings_2).dedup();
     rassert!(
         bindings_3.iter().eq(combined),
-        QuantifierError::JoinFailed {
-            left_outer: bindings_1.clone(),
-            left_inner: bindings_2.clone(),
-            right: bindings_3.clone()
-        }
+        "union of bindings '{bindings_1}' and '{bindings_2}' does not equal '{bindings_3}'",
     );
     Ok(())
 }
@@ -119,7 +115,7 @@ pub fn qnt_rm_unused(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult 
 
 /// Converts a term into negation normal form, expanding all connectives.
 fn negation_normal_form(
-    pool: &mut dyn TermPool,
+    pool: &mut Pool,
     term: &Rc<Term>,
     polarity: bool,
     cache: &mut IndexMap<(Rc<Term>, bool), Rc<Term>>,
@@ -228,7 +224,7 @@ fn distribute(formulas: &[CnfFormula]) -> CnfFormula {
 
 /// Prenex all universal quantifiers in a term. This doesn't prenex existential quantifiers. This
 /// assumes the term is in negation normal form.
-fn prenex_forall<C>(pool: &mut dyn TermPool, acc: &mut C, term: &Rc<Term>) -> Rc<Term>
+fn prenex_forall<C>(pool: &mut Pool, acc: &mut C, term: &Rc<Term>) -> Rc<Term>
 where
     C: Extend<SortedVar>,
 {
@@ -270,7 +266,7 @@ fn conjunctive_normal_form(term: &Rc<Term>) -> CnfFormula {
 pub fn qnt_cnf(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
     assert_clause_len(conclusion, 1)?;
 
-    let (l_bindings, phi, r_bindings, phi_prime) = {
+    let (l, l_bindings, phi, r_bindings, phi_prime) = {
         let (l, r) = match_term_err!((or (not l) r) = &conclusion[0])?;
         let (l_q, l_b, phi) = l.as_quant_err()?;
         let (r_q, r_b, phi_prime) = r.as_quant_err()?;
@@ -279,11 +275,13 @@ pub fn qnt_cnf(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
         assert_is_expected(&l_q, Binder::Forall)?;
         assert_is_expected(&r_q, Binder::Forall)?;
 
-        (l_b, phi, r_b, phi_prime)
+        (l, l_b, phi, r_b, phi_prime)
     };
 
     let r_bindings = r_bindings.iter().cloned().collect::<IndexSet<_>>();
     let mut new_bindings = l_bindings.iter().cloned().collect::<IndexSet<_>>();
+    // This can be less than `l_bindings.len()`, if a variable is bound more than once
+    let num_original_bindings = new_bindings.len();
     let clauses: Vec<_> = {
         let nnf = negation_normal_form(pool, phi, true, &mut IndexMap::new());
         let prenexed = prenex_forall(pool, &mut new_bindings, &nnf);
@@ -297,6 +295,16 @@ pub fn qnt_cnf(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
             .collect()
     };
 
+    // Prenexing `A ∨ ∀y. B` into `∀y. (A ∨ B)` is only sound if `y` doesn't occur free in `A`.
+    // We detect this be seeing if any of the newly introduced bindings are in the free variables
+    // of `A`.
+    let l_free_vars = pool.free_vars(l).clone();
+    for var in new_bindings.iter().skip(num_original_bindings) {
+        if l_free_vars.contains(&pool.add(var.clone().into())) {
+            return err!("prenexing would capture the free variable '{}'", var.0);
+        }
+    }
+
     // `new_bindings` contains all bindings that existed in the original term, plus all bindings
     // added by the prenexing step. All bindings in the right side must be in this set
     if let Some((var, _)) = r_bindings.iter().find(|&b| !new_bindings.contains(b)) {
@@ -305,12 +313,11 @@ pub fn qnt_cnf(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
         )));
     }
 
-    let selected_clause = clauses
-        .iter()
-        .find(|&clause| clause == phi_prime)
-        .ok_or_else(|| QuantifierError::ClauseDoesntAppearInCnf(phi_prime.clone()))?;
+    let Some(selected_clause) = clauses.iter().find(|&clause| clause == phi_prime) else {
+        return err!("result clause doesn't appear in CNF of original term: '{phi_prime}'");
+    };
 
-    let free_vars = pool.free_vars(selected_clause).into_owned();
+    let free_vars = pool.free_vars(selected_clause).clone();
 
     // While all bindings in `r_bindings` must also be in `new_bindings`, the same is not true in
     // the opposite direction. That is because some variables from the set may be omitted in the
@@ -382,7 +389,7 @@ pub fn miniscope_split(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResul
     }
 
     let right_term = pool.add(Term::Op(op, right_args.to_vec()));
-    let free_vars = pool.free_vars(&right_term).into_owned();
+    let free_vars = pool.free_vars(&right_term).clone();
     for v in bindings {
         if free_vars.contains(&pool.add(v.clone().into())) {
             return Err(QuantifierError::MiniscopeFreeVar(v.0.clone(), right_term).into());
@@ -400,7 +407,7 @@ pub fn miniscope_ite(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult 
     )?;
     assert_eq(bindings_1, bindings_2)?;
     assert_eq(bindings_1, bindings_3)?;
-    let free_vars = pool.free_vars(phi1).into_owned();
+    let free_vars = pool.free_vars(phi1).clone();
     for v in bindings_1 {
         if free_vars.contains(&pool.add(v.clone().into())) {
             return Err(QuantifierError::MiniscopeFreeVar(v.0.clone(), phi1.clone()).into());
@@ -416,7 +423,7 @@ mod tests {
         use super::*;
         use crate::parser::tests::*;
 
-        fn to_cnf_term(pool: &mut dyn TermPool, term: &Rc<Term>) -> Rc<Term> {
+        fn to_cnf_term(pool: &mut Pool, term: &Rc<Term>) -> Rc<Term> {
             let nnf = negation_normal_form(pool, term, true, &mut IndexMap::new());
             let mut bindings = Vec::new();
             let prenexed = prenex_forall(pool, &mut bindings, &nnf);
@@ -449,7 +456,7 @@ mod tests {
 
         fn run_tests(definitions: &str, cases: &[(&str, &str)]) {
             for &(term, expected) in cases {
-                let mut pool = crate::ast::pool::PrimitivePool::new();
+                let mut pool = crate::ast::pool::Pool::new();
                 let [term, expected] = parse_terms(&mut pool, definitions, [term, expected]);
                 let got = to_cnf_term(&mut pool, &term);
                 assert_eq!(expected, got);

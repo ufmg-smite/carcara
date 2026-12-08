@@ -1,4 +1,4 @@
-use crate::ast::{Binder, BindingList, Rc, Sort, Term};
+use crate::ast::{Binder, BindingList, Operator, Rc, Sort, Term};
 use indexmap::{IndexMap, IndexSet};
 use rapidhash::{HashMapExt, RapidHashMap};
 use rug::Integer;
@@ -10,16 +10,12 @@ use std::{
 };
 
 /// Returns `true` if the character is a valid symbol character in the SMT-LIB and Alethe formats.
+#[inline(always)]
 pub fn is_symbol_character(ch: char) -> bool {
     match ch {
         ch if ch.is_ascii_alphanumeric() => true,
         '+' | '-' | '/' | '*' | '=' | '%' | '?' | '!' | '.' | '$' | '_' | '~' | '&' | '^' | '<'
         | '>' | '@' => true,
-
-        // While `'` is not a valid symbol character according to the SMT-LIB and Alethe specs, it
-        // is used by Carcara to differentiate variables renamed by capture-avoidance in
-        // substitutions. To accommodate for that, we consider it a valid character when parsing.
-        '\'' => true,
         _ => false,
     }
 }
@@ -96,7 +92,7 @@ impl<T: Hash> Hash for HashCache<T> {
 impl<T: Eq + Hash> HashCache<T> {
     /// Creates a new `HashCache`, computing and storing the hash of `value`.
     pub fn new(value: T) -> Self {
-        let mut hasher = std::collections::hash_map::DefaultHasher::default();
+        let mut hasher = rapidhash::fast::RapidHasher::default_const();
         value.hash(&mut hasher);
         Self { hash: hasher.finish(), value }
     }
@@ -142,6 +138,13 @@ impl<K, V> HashMapStack<K, V> {
     /// scope.
     pub fn clear(&mut self) {
         *self = Self::new();
+    }
+
+    /// Clears the top scope in the stack.
+    pub fn clear_top(&mut self) {
+        if let Some(top) = self.scopes.last_mut() {
+            top.clear();
+        }
     }
 
     /// Pushes a new, empty scope onto the stack.
@@ -234,7 +237,7 @@ impl<K: Eq + Hash, V> std::iter::Extend<(K, V)> for HashMapStack<K, V> {
 
 /// A multiset (or bag): a collection that counts how many times each element occurs.
 #[derive(Debug, Clone)]
-pub struct MultiSet<T>(pub IndexMap<T, usize>);
+pub struct MultiSet<T>(pub IndexMap<T, usize, rapidhash::fast::RandomState>);
 
 impl<T> Default for MultiSet<T> {
     fn default() -> Self {
@@ -245,7 +248,7 @@ impl<T> Default for MultiSet<T> {
 impl<T> MultiSet<T> {
     /// Creates a new, empty `MultiSet`.
     pub fn new() -> Self {
-        MultiSet(IndexMap::new())
+        MultiSet(IndexMap::default())
     }
 
     /// Returns the number of distinct elements in the multiset.
@@ -287,7 +290,7 @@ impl<T: Hash + Eq> MultiSet<T> {
         self.0.entry(value).or_default()
     }
 
-    /// Returns the number of times `value` occurs in the multiset, or `0` if it is not present.
+    /// Returns `true` if `value` is contained at least once in the multiset.
     pub fn contains<Q>(&self, value: &Q) -> bool
     where
         T: Borrow<Q>,
@@ -435,6 +438,12 @@ impl From<ops::RangeFrom<usize>> for Range {
     }
 }
 
+impl From<ops::RangeInclusive<usize>> for Range {
+    fn from(r: ops::RangeInclusive<usize>) -> Self {
+        Self(Some(*r.start()), Some(*r.end()))
+    }
+}
+
 impl From<ops::RangeFull> for Range {
     fn from(_: ops::RangeFull) -> Self {
         Self(None, None)
@@ -471,4 +480,194 @@ impl<T> TypeName for BindingList<T> {
 
 impl TypeName for Integer {
     const NAME: &'static str = "integer";
+}
+
+impl TypeName for Operator {
+    const NAME: &'static str = "operator";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_symbol_character() {
+        for ch in "aZ09+-/*=%?!.$_~&^<>@".chars() {
+            assert!(is_symbol_character(ch));
+        }
+        for ch in "() \"|:;#',é".chars() {
+            assert!(!is_symbol_character(ch));
+        }
+    }
+
+    #[test]
+    fn test_dedup() {
+        let got: Vec<_> = [3, 1, 3, 2, 1, 3].into_iter().dedup().collect();
+        assert_eq!(got, [3, 1, 2]);
+
+        let got: Vec<i32> = std::iter::empty().dedup().collect();
+        assert!(got.is_empty());
+    }
+
+    #[test]
+    fn test_hash_cache() {
+        fn hash_of<T: Hash>(value: &T) -> u64 {
+            let mut hasher = rapidhash::fast::RapidHasher::default_const();
+            value.hash(&mut hasher);
+            hasher.finish()
+        }
+
+        let a = HashCache::new("foo".to_owned());
+        let b = HashCache::new("foo".to_owned());
+        let c = HashCache::new("bar".to_owned());
+        assert!(a == b);
+        assert!(a != c);
+        assert_eq!(hash_of(&a), hash_of(&b));
+        assert_eq!(a.as_ref(), "foo");
+        assert_eq!(c.unwrap(), "bar");
+    }
+
+    #[test]
+    fn test_hash_map_stack() {
+        let mut stack = HashMapStack::new();
+        assert_eq!(stack.height(), 1);
+        assert!(stack.is_empty());
+
+        stack.insert("x", 1);
+        stack.insert("y", 2);
+        assert!(!stack.is_empty());
+
+        // Inner scopes shadow outer ones
+        stack.push_scope();
+        stack.insert("x", 10);
+        assert_eq!(stack.height(), 2);
+        assert_eq!(stack.get("x"), Some(&10));
+        assert_eq!(stack.get("y"), Some(&2));
+        assert_eq!(stack.get("z"), None);
+        assert_eq!(stack.get_with_depth("x"), Some((1, &10)));
+        assert_eq!(stack.get_with_depth("y"), Some((0, &2)));
+        assert_eq!(stack.get_top("x"), Some(&10));
+        assert_eq!(stack.get_top("y"), None);
+
+        // Popping a scope restores the outer bindings
+        stack.pop_scope();
+        assert_eq!(stack.height(), 1);
+        assert_eq!(stack.get("x"), Some(&1));
+
+        // `clear_top`, `retain_top` and `extend` only touch the top scope
+        stack.push_scope();
+        stack.extend([("a", 3), ("b", 4), ("c", 5)]);
+        stack.retain_top(|_, v| *v % 2 == 1);
+        assert_eq!(stack.get_top("a"), Some(&3));
+        assert_eq!(stack.get_top("b"), None);
+        assert_eq!(stack.get_top("c"), Some(&5));
+        stack.clear_top();
+        assert_eq!(stack.get_top("a"), None);
+        assert_eq!(stack.get("x"), Some(&1));
+        assert_eq!(stack.height(), 2);
+
+        // `clear` removes everything, including the extra scopes
+        stack.clear();
+        assert_eq!(stack.height(), 1);
+        assert!(stack.is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "trying to pop last scope")]
+    fn test_hash_map_stack_pop_last_scope() {
+        let mut stack: HashMapStack<i32, i32> = HashMapStack::new();
+        stack.pop_scope();
+    }
+
+    #[test]
+    fn test_multiset() {
+        let mut set = MultiSet::new();
+        assert!(set.is_empty());
+
+        assert_eq!(set.insert('a'), 1);
+        assert_eq!(set.insert('a'), 2);
+        assert_eq!(set.insert_n('b', 3), 3);
+        assert_eq!(set.insert_n('c', 0), 0);
+        assert_eq!(set.len(), 2); // Inserting zero copies doesn't add an entry
+        assert_eq!(set.get(&'a'), 2);
+        assert_eq!(set.get(&'c'), 0);
+        assert!(set.contains(&'b'));
+        assert!(!set.contains(&'c'));
+
+        assert_eq!(set.remove(&'a'), 1);
+        assert_eq!(set.remove_n(&'b', 2), 1);
+        // Removing more copies than there are removes the entry entirely
+        assert_eq!(set.remove_n(&'b', 5), 0);
+        assert!(!set.contains(&'b'));
+        assert_eq!(set.len(), 1);
+        assert_eq!(set.remove(&'z'), 0);
+
+        *set.get_mut('d') += 2;
+        assert_eq!(set.get(&'d'), 2);
+    }
+
+    #[test]
+    fn test_multiset_iteration_and_equality() {
+        let set: MultiSet<_> = "abacab".chars().collect();
+        assert_eq!(set.get(&'a'), 3);
+        assert_eq!(set.get(&'b'), 2);
+        assert_eq!(set.get(&'c'), 1);
+
+        let mut items: Vec<_> = set.clone().into_iter().collect();
+        items.sort();
+        assert_eq!(items, ['a', 'a', 'a', 'b', 'b', 'c']);
+
+        // Equality doesn't depend on insertion order
+        let other: MultiSet<_> = "bcaaab".chars().collect();
+        assert!(set == other);
+        let different: MultiSet<_> = "abcab".chars().collect();
+        assert!(set != different);
+
+        let mut extended: MultiSet<_> = "ab".chars().collect();
+        extended.extend("aacb".chars());
+        assert!(extended == set);
+    }
+
+    #[test]
+    fn test_multiset_symmetric_difference() {
+        fn diff(a: &str, b: &str) -> Option<(bool, char)> {
+            let (a, b): (MultiSet<_>, MultiSet<_>) = (a.chars().collect(), b.chars().collect());
+            match a.symmetric_difference(&b) {
+                MultiSetDifference::None => None,
+                MultiSetDifference::Missing(c) => Some((false, *c)),
+                MultiSetDifference::Extra(c) => Some((true, *c)),
+            }
+        }
+
+        assert_eq!(diff("", ""), None);
+        assert_eq!(diff("aab", "aba"), None);
+        assert_eq!(diff("aab", "ab"), Some((true, 'a')));
+        assert_eq!(diff("ab", "aab"), Some((false, 'a')));
+        // Elements that only occur in the second multiset are found in the second loop
+        assert_eq!(diff("ab", "abc"), Some((false, 'c')));
+        assert_eq!(diff("abc", "ab"), Some((true, 'c')));
+    }
+
+    #[test]
+    fn test_range() {
+        let cases: [(Range, &[usize], &[usize], &str); 5] = [
+            (3.into(), &[3], &[2, 4], "3"),
+            ((2..5).into(), &[2, 3, 4], &[1, 5], "between 2 and 4"),
+            ((2..).into(), &[2, 3, 100], &[0, 1], "at least 2"),
+            ((..3).into(), &[0, 1, 2], &[3, 4], "up to 2"),
+            ((..).into(), &[0, 1, 100], &[], "any number of"),
+        ];
+        for (range, inside, outside, display) in cases {
+            for &n in inside {
+                assert!(range.contains(n));
+            }
+            for &n in outside {
+                assert!(!range.contains(n));
+            }
+            assert_eq!(range.to_string(), display);
+        }
+
+        // A single-element `a..a + 1` range is displayed like a single number
+        assert_eq!(Range::from(4..5).to_string(), "4");
+    }
 }

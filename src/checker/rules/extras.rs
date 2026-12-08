@@ -6,7 +6,10 @@ use super::{
 };
 use crate::{
     ast::*,
-    checker::{error::CongruenceError, rules::assert_operation_len},
+    checker::{
+        error::{err, rassert},
+        rules::{assert_operation_len, subproof::check_renaming_anchor},
+    },
     utils::{MultiSet, MultiSetDifference},
 };
 use std::collections::HashMap;
@@ -21,8 +24,8 @@ pub fn reordering(RuleArgs { conclusion, premises, .. }: RuleArgs) -> RuleResult
     let conclusion_set: MultiSet<_> = conclusion.iter().collect();
     match conclusion_set.symmetric_difference(&premise_set) {
         MultiSetDifference::None => Ok(()),
-        MultiSetDifference::Missing(t) => Err(CheckerError::ContractionMissingTerm((*t).clone())),
-        MultiSetDifference::Extra(t) => Err(CheckerError::ContractionExtraTerm((*t).clone())),
+        MultiSetDifference::Missing(t) => Err(CheckerError::MissingTermInClause((*t).clone())),
+        MultiSetDifference::Extra(t) => Err(CheckerError::ExtraTermInClause((*t).clone())),
     }
 }
 
@@ -31,19 +34,20 @@ pub fn shuffle(RuleArgs { conclusion, .. }: RuleArgs) -> RuleResult {
     let (left, right) = match_term_err!((= l r) = &conclusion[0])?;
     let (left_args, right_args) = {
         let ((l_op, l), (r_op, r)) = (left.as_op_err()?, right.as_op_err()?);
-        if l_op != r_op {
-            return Err(CongruenceError::DifferentOperators(l_op, r_op).into());
-        }
+        assert_eq(&l_op, &r_op)?;
         match l_op {
             Operator::Add | Operator::Mult | Operator::And | Operator::Or => (l, r),
-            other => return Err(CheckerError::OperatorNotCommutative(other)),
+            other => return err!("operator '{other}' is not commutative"),
         }
     };
 
     let left_multiset: MultiSet<_> = left_args.iter().collect();
     let right_multiset: MultiSet<_> = right_args.iter().collect();
     if left_multiset != right_multiset {
-        return Err(CheckerError::ShuffleArgsNotEqual);
+        return Err(CheckerError::CommutativeArgsNotEqual(
+            left.clone(),
+            right.clone(),
+        ));
     }
     Ok(())
 }
@@ -126,6 +130,8 @@ pub fn bind_let(
     RuleArgs {
         conclusion,
         premises,
+        pool,
+        context,
         previous_command,
         ..
     }: RuleArgs,
@@ -165,7 +171,20 @@ pub fn bind_let(
     }
 
     assert_eq(left, phi)?;
-    assert_eq(right, phi_prime)
+    assert_eq(right, phi_prime)?;
+
+    // The anchor must fix the variables bound by the `let` terms, and can't change any other
+    // variable
+    let [xs, ys] = [l_bindings, r_bindings].map(|b| {
+        b.iter()
+            .map(|(name, value)| {
+                let sort = pool.sort(value);
+                pool.add(Term::new_var(name, sort))
+            })
+            .collect::<Vec<_>>()
+    });
+    let args = &context.last().unwrap().args;
+    check_renaming_anchor(pool, args, &xs, &ys)
 }
 
 pub fn la_mult_pos(args: RuleArgs) -> RuleResult {
@@ -189,7 +208,7 @@ fn la_mult_generic(conclusion: &[Rc<Term>], is_pos: bool) -> RuleResult {
             Operator::GreaterThan => match_term_err!((> a b) = term),
             Operator::LessEq => match_term_err!((<= a b) = term),
             Operator::GreaterEq => match_term_err!((>= a b) = term),
-            _ => unreachable!(),
+            _ => Err(CheckerError::InvalidComparisonOperator(op)),
         }
     }
 
@@ -219,7 +238,7 @@ fn la_mult_generic(conclusion: &[Rc<Term>], is_pos: bool) -> RuleResult {
             Operator::GreaterThan => Operator::LessThan,
             Operator::LessEq => Operator::GreaterEq,
             Operator::GreaterEq => Operator::LessEq,
-            _ => unreachable!(),
+            _ => return Err(CheckerError::InvalidComparisonOperator(op)),
         }
     };
 
@@ -285,30 +304,32 @@ pub fn la_mult_sign(RuleArgs { conclusion, .. }: RuleArgs) -> RuleResult {
         .0
         .into_iter()
         .map(|(var, quantity)| {
-            let Some(comp) = map.get(var) else { todo!() };
+            let Some(comp) = map.get(var) else {
+                return err!("missing comparison for monomial variable '{var}'");
+            };
             // The contribution for this variable will always be `>` if its power is even
             if quantity % 2 == 0 {
-                Comparison::Greater
+                Ok(Comparison::Greater)
             } else {
-                *comp
+                Ok(*comp)
             }
         })
-        .reduce(|a, b| match (a, b) {
-            // negative * negative = negative
-            (Comparison::Less, Comparison::Less) => Comparison::Greater,
+        .reduce(|a, b| match (a?, b?) {
+            // negative * negative = positive
+            (Comparison::Less, Comparison::Less) => Ok(Comparison::Greater),
 
             // positive * whatever = whatever
-            (Comparison::Greater, other) | (other, Comparison::Greater) => other,
+            (Comparison::Greater, other) | (other, Comparison::Greater) => Ok(other),
 
             // otherwise we don't know the sign
-            (Comparison::NotEq, _) | (_, Comparison::NotEq) => Comparison::NotEq,
+            (Comparison::NotEq, _) | (_, Comparison::NotEq) => Ok(Comparison::NotEq),
         })
-        .unwrap();
+        .unwrap()?;
 
     if got == monomial_comp {
         Ok(())
     } else {
-        Err(CheckerError::LaMultSignWrongRelation(right.clone()))
+        err!("monomial relation does not match expected, got: '{right}'")
     }
 }
 
@@ -390,7 +411,7 @@ pub fn evaluate(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
     assert_eq(&term.evaluate(pool), value)
 }
 
-pub fn beta_equiv(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
+pub fn beta_equiv(RuleArgs { conclusion, pool, polyeq_time, .. }: RuleArgs) -> RuleResult {
     assert_clause_len(conclusion, 1)?;
     let (left, right) = match_term_err!((= left right) = &conclusion[0])?;
 
@@ -400,28 +421,41 @@ pub fn beta_equiv(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
             left.clone(),
         ));
     };
-    let (left_bindings, left) = match_term_err!((lambda ... body) = lambda)?;
-
-    let (right_bindings, right) = if args.len() == left_bindings.len() {
-        (BindingList::EMPTY, right)
-    } else {
-        match_term_err!((lambda ... body) = right)?
-    };
+    let (left_bindings, left_inner) = match_term_err!((lambda ... body) = lambda)?;
 
     let remaining_bindings = &left_bindings[args.len()..];
-    if remaining_bindings != right_bindings.as_slice() {
-        // We avoid calling `to_vec` until we know for sure the rule will fail
-        let list = BindingList(remaining_bindings.to_vec());
-        return Err(EqualityError::ExpectedEqual(list, right_bindings.clone()).into());
-    }
+
+    // To correctly deal with application capturing a remaining argument , we apply the substitution
+    // to the entire lambda term, not just the body, which allows the substitution to detect if a
+    // binding needs renaming. For example, in the term ((λx, y. x + y) y), the y binding needs to
+    // be renamed.
+    let left = if !remaining_bindings.is_empty() {
+        &pool.add(Term::Binder(
+            Binder::Lambda,
+            BindingList(remaining_bindings.to_vec()),
+            left_inner.clone(),
+        ))
+    } else {
+        left_inner
+    };
 
     let substitution = left_bindings
         .iter()
         .zip(args)
         .map(|(var, value)| (pool.add(var.clone().into()), value.clone()))
         .collect();
+
     let reduced = Substitution::new(pool, substitution)?.apply(pool, left);
-    assert_eq(&reduced, right)
+
+    // The reduced term must be the same as the right-hand side, up to renaming of bound variables.
+    // Unlike `alpha_equiv`, we don't allow reordering of equalities
+    if !Polyeq::new()
+        .alpha_equiv(true)
+        .eq_with_time(&reduced, right, polyeq_time)
+    {
+        return Err(EqualityError::ExpectedEqual(reduced, right.clone()).into());
+    }
+    Ok(())
 }
 
 pub fn div_intro(RuleArgs { conclusion, .. }: RuleArgs) -> RuleResult {

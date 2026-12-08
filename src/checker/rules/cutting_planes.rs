@@ -3,11 +3,37 @@ use super::{
 };
 use crate::ast::{Constant, Operator, build_term, match_term, match_term_err};
 use crate::checker::Rc;
-use crate::checker::error::{CheckerError, EqualityError};
-use rug::Integer;
+use crate::checker::error::{CheckerError, EqualityError, err, rassert};
+use rug::{Integer, ops::DivRounding};
 use std::collections::HashMap;
 
-type PbHash = HashMap<String, Integer>;
+/// A pseudo-boolean literal: either a variable `x`, or its negation `(- 1 x)`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PbLiteral {
+    var: Rc<Term>,
+    negated: bool,
+}
+
+impl PbLiteral {
+    fn neg(&self) -> Self {
+        Self {
+            var: self.var.clone(),
+            negated: !self.negated,
+        }
+    }
+}
+
+impl std::fmt::Display for PbLiteral {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.negated {
+            write!(f, "~{}", self.var)
+        } else {
+            write!(f, "{}", self.var)
+        }
+    }
+}
+
+type PbHash = HashMap<PbLiteral, Integer>;
 
 // Helper to unwrap a summation list
 pub fn split_summation(sum_term: &Rc<Term>) -> &[Rc<Term>] {
@@ -38,17 +64,17 @@ fn get_pb_hashmap(pbsum: &Rc<Term>) -> Result<PbHash, CheckerError> {
     for term in pbsum {
         let (coeff, literal) =
             // Negated literal  (* c (- 1 x1))
-            if let Some((coeff, literal)) = match_term!((* coeff (- 1 literal)) = term) {
-                (coeff, format!("~{}",literal))
+            if let Some((coeff, var)) = match_term!((* coeff (- 1 var)) = term) {
+                (coeff, PbLiteral { var: var.clone(), negated: true })
             // Plain literal    (* c x1)
-            } else if let Some((coeff, literal)) = match_term!((* coeff literal) = term) {
-                (coeff, format!("{}",literal))
+            } else if let Some((coeff, var)) = match_term!((* coeff var) = term) {
+                (coeff, PbLiteral { var: var.clone(), negated: false })
             } else {
-                return Err(CheckerError::Explanation(format!("Term is neither plain nor negated: {}",term)));
+                return err!("Term is neither plain nor negated: {term}");
             };
 
-        let coeff = coeff.as_integer_err()?;
-        hm.insert(literal, coeff);
+        // Repeated literals have their coefficients added together
+        *hm.entry(literal).or_default() += coeff.as_integer_err()?;
     }
     Ok(hm)
 }
@@ -70,36 +96,18 @@ fn add_pbsums(pbsum_a: &PbHash, pbsum_b: &PbHash) -> PbHash {
     res
 }
 
-fn is_negated_literal(lit: &str) -> bool {
-    lit.starts_with('~')
-}
-
-trait NegatedLiterals {
-    fn get_opposite(&self, lit: &str) -> Option<&Integer>;
-}
-
-impl NegatedLiterals for PbHash {
-    fn get_opposite(&self, lit: &str) -> Option<&Integer> {
-        if let Some(plain_lit) = lit.strip_prefix('~') {
-            self.get(plain_lit)
-        } else {
-            self.get(&format!("~{}", lit))
-        }
-    }
-}
-
 /// Cancel out opposite coefficients
 fn reduce_pbsum(pbsum: &PbHash) -> (PbHash, Integer) {
     let mut slack = Integer::from(0);
     let mut res = pbsum.clone();
-    let mut changes: Vec<(String, Integer)> = Vec::new();
+    let mut changes: Vec<(PbLiteral, Integer)> = Vec::new();
 
     for lit in res.keys() {
-        if is_negated_literal(lit) {
+        if lit.negated {
             continue;
         }
         let pos = res.get(lit);
-        let neg = res.get_opposite(lit);
+        let neg = res.get(&lit.neg());
         if neg.is_none() {
             continue;
         }
@@ -112,11 +120,11 @@ fn reduce_pbsum(pbsum: &PbHash) -> (PbHash, Integer) {
         if pos > neg {
             let diff = pos.clone() - neg;
             changes.push((lit.clone(), diff)); // Update lit to diff
-            changes.push((format!("~{lit}"), Integer::from(0))); // Set ~lit to 0
+            changes.push((lit.neg(), Integer::from(0))); // Set ~lit to 0
         } else {
             let diff = neg.clone() - pos;
             changes.push((lit.clone(), Integer::from(0))); // Set lit to 0
-            changes.push((format!("~{lit}"), diff)); // Update ~lit to neg - pos
+            changes.push((lit.neg(), diff)); // Update ~lit to neg - pos
         }
     }
 
@@ -140,10 +148,7 @@ fn assert_pbsum_subset_keys(pbsum_a: &PbHash, pbsum_b: &PbHash) -> Result<(), Ch
         }
 
         if pbsum_b.get(key).is_none() {
-            return Err(CheckerError::Explanation(format!(
-                "Key {} of {:?} not found in {:?}",
-                key, pbsum_b, pbsum_a
-            )));
+            return err!("Key {key} of {pbsum_b:?} not found in {pbsum_a:?}");
         }
     }
     Ok(())
@@ -192,38 +197,19 @@ pub fn cp_addition(RuleArgs { premises, args, conclusion, .. }: RuleArgs) -> Rul
     // Verify constants match (with slack)
     rassert!(
         constant_l.clone() + constant_r.clone() == constant_c.clone() + slack.clone(),
-        CheckerError::Explanation(format!(
-            "Expected {} + {} == {} + {} ",
-            constant_l.clone(),
-            constant_r.clone(),
-            constant_c.clone(),
-            slack.clone()
-        ))
+        "Expected {constant_l} + {constant_r} == {constant_c} + {slack}",
     );
 
     // Verify premise and conclusion share same keys
     assert_pbsum_same_keys(&pbsum_lr_reduced, &pbsum_c)?;
 
-    // Verify pseudo-boolean sums match
+    // Verify pseudo-boolean sums match. Literals missing from the premises have coefficient zero
     for (literal, coeff_c) in &pbsum_c {
-        if *coeff_c == 0 {
-            continue;
-        }
-        match pbsum_lr_reduced.get(literal) {
-            Some(coeff_lr_reduced) => {
-                rassert!(
-                    coeff_lr_reduced == coeff_c,
-                    CheckerError::ExpectedInteger(coeff_lr_reduced.clone(), conclusion.clone())
-                );
-            }
-            // ¬∃ x, (x ∈ C) ∧ ¬(x ∈ L) ∧ ¬(x ∈ R)
-            _ => {
-                return Err(CheckerError::Explanation(format!(
-                    "Literal of the conclusion not present in either premises: {}",
-                    literal
-                )));
-            }
-        }
+        let coeff_lr_reduced = pbsum_lr_reduced.get(literal).cloned().unwrap_or_default();
+        rassert!(
+            coeff_lr_reduced == *coeff_c,
+            CheckerError::ExpectedInteger(coeff_lr_reduced, conclusion.clone())
+        );
     }
 
     Ok(())
@@ -238,6 +224,12 @@ pub fn cp_multiplication(RuleArgs { premises, args, conclusion, .. }: RuleArgs) 
     // Check there is exactly one arg
     assert_num_args(args, 1)?;
     let scalar: Integer = args[0].as_integer_err()?;
+
+    // Multiplying by a negative scalar would flip the inequality
+    rassert!(
+        scalar >= 0,
+        CheckerError::ExpectedNonnegInteger(args[0].clone())
+    );
 
     // Check there is exactly one conclusion
     assert_clause_len(conclusion, 1)?;
@@ -273,6 +265,7 @@ pub fn cp_multiplication(RuleArgs { premises, args, conclusion, .. }: RuleArgs) 
 
 pub fn cp_division(RuleArgs { premises, args, conclusion, .. }: RuleArgs) -> RuleResult {
     assert_num_premises(premises, 1)?;
+    assert_clause_len(premises[0].clause, 1)?;
     let clause = &premises[0].clause[0];
 
     // Check there is exactly one arg
@@ -298,10 +291,11 @@ pub fn cp_division(RuleArgs { premises, args, conclusion, .. }: RuleArgs) -> Rul
     // Unwrap the conclusion inequality
     let (pbsum_c, constant_c) = unwrap_pseudoboolean_inequality(conclusion)?;
 
-    // Verify constants match ceil(c/d) == (c+d-1)/d
+    // Verify constants match ceil(c/d)
+    let expected = constant_p.div_ceil(&divisor);
     rassert!(
-        (constant_p.clone() + divisor.clone() - 1) / divisor.clone() == constant_c,
-        CheckerError::ExpectedInteger(constant_p / divisor.clone(), conclusion.clone())
+        expected == constant_c,
+        CheckerError::ExpectedInteger(expected, conclusion.clone())
     );
 
     // Verify premise and conclusion share same keys
@@ -310,7 +304,7 @@ pub fn cp_division(RuleArgs { premises, args, conclusion, .. }: RuleArgs) -> Rul
     // Verify pseudo-boolean sums match
     for (literal, coeff_p) in pbsum_p {
         if let Some(coeff_c) = pbsum_c.get(&literal) {
-            let expected: Integer = (coeff_p + &divisor - 1) / &divisor;
+            let expected = coeff_p.div_ceil(&divisor);
             rassert!(
                 &expected == coeff_c,
                 CheckerError::ExpectedInteger(expected.clone(), conclusion.clone())
@@ -324,6 +318,7 @@ pub fn cp_division(RuleArgs { premises, args, conclusion, .. }: RuleArgs) -> Rul
 pub fn cp_saturation(RuleArgs { premises, args, conclusion, .. }: RuleArgs) -> RuleResult {
     assert_num_premises(premises, 1)?;
     assert_num_args(args, 0)?;
+    assert_clause_len(premises[0].clause, 1)?;
     let clause = &premises[0].clause[0];
 
     // Check there is exactly one conclusion
@@ -335,6 +330,15 @@ pub fn cp_saturation(RuleArgs { premises, args, conclusion, .. }: RuleArgs) -> R
 
     // Unwrap the conclusion inequality
     let (pbsum_c, constant_c) = unwrap_pseudoboolean_inequality(conclusion)?;
+
+    // Saturation is only sound if the constant and all coefficients are non-negative
+    rassert!(
+        constant_p >= 0,
+        "Saturation requires a non-negative constant, got {constant_p}",
+    );
+    if let Some((literal, coeff)) = pbsum_p.iter().find(|(_, coeff)| **coeff < 0) {
+        return err!("Saturation requires non-negative coefficients, got {coeff} for {literal}");
+    }
 
     // Verify constants match
     rassert!(
@@ -360,8 +364,13 @@ pub fn cp_saturation(RuleArgs { premises, args, conclusion, .. }: RuleArgs) -> R
 }
 
 pub fn cp_literal(RuleArgs { pool, args, conclusion, .. }: RuleArgs) -> RuleResult {
+    assert_clause_len(conclusion, 1)?;
     assert_num_args(args, 1)?;
     // TODO: Set args type to FF 2
+
+    // The argument must be a literal, that is, a variable `l` or its negation `(- 1 l)`
+    let var = match_term!((- 1 l) = &args[0]).unwrap_or(&args[0]);
+    rassert!(var.is_var(), "Expected a literal, got {}", args[0]);
 
     if let Some((c, l)) = match_term!((>= (* c (- 1 l)) 0) = &conclusion[0]) {
         rassert!(
@@ -385,9 +394,7 @@ pub fn cp_literal(RuleArgs { pool, args, conclusion, .. }: RuleArgs) -> RuleResu
     if let Some(l) = match_term!((>= l 0) = &conclusion[0]) {
         return assert_eq(l, &args[0]);
     }
-    Err(CheckerError::Explanation(
-        "No valid pattern was found".into(),
-    ))
+    err!("No valid pattern was found")
 }
 
 /// Matches against a supported boolean relation ⋈ ∈ {≥,≤,=,>,<}.
@@ -409,12 +416,8 @@ fn match_supported_relation_err(
                 Err(CheckerError::WrongNumberOfArgs(2.into(), args.len()))
             }
         }
-        Term::Op(op, _) => Err(CheckerError::Explanation(format!(
-            "Operator {op} is not a valid relation"
-        ))),
-        _ => Err(CheckerError::Explanation(
-            "Expected relation operator".into(),
-        )),
+        Term::Op(op, _) => err!("Operator {op} is not a valid relation"),
+        _ => err!("Expected relation operator"),
     }
 }
 
@@ -460,6 +463,11 @@ impl PartialEq for CoeffTimesVar<'_> {
         // Same variables should have same negation
         if self.var == other.var {
             return self.negated == other.negated;
+        }
+
+        // Different vars can only be equal if exactly one of them is negated
+        if self.negated == other.negated {
+            return false;
         }
 
         // Different vars can only be equal if the `!negated` var
@@ -517,11 +525,10 @@ fn term_to_ctv(term: &Rc<Term>) -> Result<CoeffTimesVar<'_>, Integer> {
 fn collect_addition_list(term: &Rc<Term>) -> Result<Vec<CoeffTimesVar<'_>>, CheckerError> {
     let mut add_list = vec![];
     for t in split_summation(term) {
-        let ctv = term_to_ctv(t).map_err(|i| {
-            CheckerError::Explanation(format!(
-                "Found integer constant {i} in LHS of normalized term"
-            ))
-        })?;
+        let ctv = match term_to_ctv(t) {
+            Ok(ctv) => ctv,
+            Err(i) => return err!("Found integer constant {i} in LHS of normalized term"),
+        };
         add_list.push(ctv);
     }
     Ok(add_list)
@@ -561,6 +568,11 @@ fn flatten_addition_tree(
 ) -> Result<(Vec<CoeffTimesVar<'_>>, Integer), CheckerError> {
     match term.as_ref() {
         Term::Op(Operator::Add, args) => accumulate_sum(args),
+        Term::Op(Operator::Sub, args) if args.len() == 1 => {
+            let (mut va, ca) = flatten_addition_tree(&args[0])?;
+            negate_sum(&mut va);
+            Ok((va, -ca))
+        }
         Term::Op(Operator::Sub, args) => {
             let (mut va, ca) = flatten_addition_tree(&args[0])?;
             let (mut vb, cb) = accumulate_sum(&args[1..])?;
@@ -601,18 +613,13 @@ fn check_pb_inequalities(
 ) -> RuleResult {
     rassert!(
         vars_l.len() == vars_r.len(),
-        CheckerError::Explanation(format!(
-            "List of variables should have same length, got {} and {}",
-            vars_l.len(),
-            vars_r.len()
-        ))
+        "List of variables should have same length, got {} and {}",
+        vars_l.len(),
+        vars_r.len(),
     );
 
     for (var_l, var_r) in vars_l.iter().zip(vars_r) {
-        rassert!(
-            var_l == var_r,
-            CheckerError::Explanation(format!("{var_l:?} != {var_r:?}"))
-        );
+        rassert!(var_l == var_r, "{var_l:?} != {var_r:?}");
     }
 
     rassert!(
@@ -687,9 +694,7 @@ pub fn cp_normalize(RuleArgs { conclusion, .. }: RuleArgs) -> RuleResult {
             Operator::GreaterEq => (), /* Nothing to be done */
             _ => {
                 // Should be impossible to get here
-                Err(CheckerError::Explanation(format!(
-                    "Invalid relation operator: {relation_operator}"
-                )))?;
+                err!("Invalid relation operator: {relation_operator}")?;
             }
         }
 
@@ -713,10 +718,7 @@ mod tests {
 
     use super::{CoeffTimesVar, flatten_addition_tree};
     use crate::{
-        ast::{
-            build_term,
-            pool::{PrimitivePool, TermPool},
-        },
+        ast::{build_term, pool::Pool},
         checker::Rc,
         checker::rules::{RuleResult, Term},
     };
@@ -737,14 +739,14 @@ mod tests {
 
     #[test]
     fn flatten_addition_tree_single_constant() -> RuleResult {
-        let pool = &mut PrimitivePool::new();
+        let pool = &mut Pool::new();
         let term = build_term!(pool, 1);
         flatten_addition_test_gen(&term, vec![], 1.into())
     }
 
     #[test]
     fn flatten_addition_tree_single_plain_variable() -> RuleResult {
-        let pool = &mut PrimitivePool::new();
+        let pool = &mut Pool::new();
         let term = build_term!(pool, (let x Int));
         let var = CoeffTimesVar::from(&term);
         flatten_addition_test_gen(&term, vec![var], 0.into())
@@ -752,7 +754,7 @@ mod tests {
 
     #[test]
     fn flatten_addition_tree_single_negated_variable() -> RuleResult {
-        let pool = &mut PrimitivePool::new();
+        let pool = &mut Pool::new();
         let x = build_term!(pool, (let x Int));
         let term = build_term!(pool, (- 1 {x.clone()}));
         let var = CoeffTimesVar {
@@ -765,7 +767,7 @@ mod tests {
 
     #[test]
     fn flatten_addition_tree_single_double_variable() -> RuleResult {
-        let pool = &mut PrimitivePool::new();
+        let pool = &mut Pool::new();
         let x = build_term!(pool, (let x Int));
         let term = build_term!(pool, (* 2 {x.clone()}));
         let var = CoeffTimesVar {

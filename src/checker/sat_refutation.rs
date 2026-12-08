@@ -1,41 +1,50 @@
 use crate::{
     ast::{
         Binder, BindingList, Operator, ProblemPrelude, ProofCommand, Rc, Sort, Substitution, Term,
-        build_term, match_term, match_term_err,
-        pool::{PrimitivePool, TermPool},
-        printer,
+        build_term, match_term, match_term_err, pool::Pool, printer,
     },
-    checker::{SatRefConfig, error::CheckerError, rules::RuleResult},
-    external,
+    checker::{
+        SatRefConfig, check_external,
+        error::{CheckerError, err},
+        rules::{RuleResult, assert_clause_len},
+    },
+    external::{self, ExternalError},
 };
 use rapidhash::{HashMapExt, RapidHashMap};
 use std::{
     collections::{HashMap, HashSet},
-    fs::File,
-    io::Write,
-    process,
+    io::{BufWriter, Write},
+    path::Path,
 };
+use tempfile::NamedTempFile;
 
 fn sat_refutation_external_check(
-    pool: &mut PrimitivePool,
-    cnf_path: String,
+    pool: &mut Pool,
+    cnf_path: &Path,
     prelude: &ProblemPrelude,
     checker: &external::ExternalTool,
     lemmas: &[Rc<Term>],
     lemmas_to_th_ids: &HashMap<Rc<Term>, String>,
-) -> RuleResult {
+) -> Result<(), external::ExternalError> {
     use std::fmt::Write;
 
-    let prelude_path = format!("prelude_{}.smt2", process::id());
-    log::info!("[sat_refutation check] Print prelude file {}", prelude_path);
-    let mut prelude_file_str = String::new();
-    writeln!(&mut prelude_file_str, "{}", prelude).unwrap();
-    write!(
-        File::create(prelude_path.clone()).unwrap(),
-        "{}",
-        prelude_file_str
-    )
-    .unwrap();
+    let prelude_file = {
+        let mut f = NamedTempFile::with_suffix("-prelude.smt2")
+            .map_err(ExternalError::FailedCreateTempFile)?;
+        log::info!(
+            "[sat_refutation check] Print prelude file {}",
+            f.path().display()
+        );
+        // The prelude is written in many small pieces, so we use a buffer to avoid having one
+        // syscall per piece
+        let mut writer = BufWriter::new(&mut f);
+        writeln!(writer, "{}", prelude).map_err(ExternalError::FailedWriteToTempFile)?;
+        writer
+            .flush()
+            .map_err(ExternalError::FailedWriteToTempFile)?;
+        drop(writer);
+        f
+    };
 
     // transform each AND arg, if any, into a string and put each
     // lemma string in a different line in the file below.
@@ -51,16 +60,10 @@ fn sat_refutation_external_check(
         } else {
             unreachable!();
         };
-        let mut bytes = Vec::new();
-        printer::write_term(
-            pool,
-            prelude,
-            &mut bytes,
-            &lemma_or,
-            true,
-            format!("@p{}_", counter),
-        )
-        .unwrap();
+        let options = printer::DisplayOptions::new()
+            .use_sharing(true)
+            .smt_lib_strict(true)
+            .sharing_prefix(format!("@p{}_", counter));
         counter += 1;
         if !lemmas_to_th_ids.contains_key(lemma) {
             log::debug!("Lemma {} not in map {:?}", lemma, lemmas_to_th_ids);
@@ -70,52 +73,46 @@ fn sat_refutation_external_check(
             &mut lemmas_str,
             "{};{}",
             lemmas_to_th_ids[lemma],
-            String::from_utf8(bytes).unwrap()
+            lemma_or.display(options),
         )
         .unwrap();
     });
-    let lemmas_path = format!("lemmas_{}.smt2", process::id());
-    log::info!("[sat_refutation check] Print lemmas file {}", lemmas_path);
-    write!(File::create(lemmas_path.clone()).unwrap(), "{}", lemmas_str).unwrap();
+    let mut lemmas_file =
+        NamedTempFile::with_suffix("-lemmas.smt2").map_err(ExternalError::FailedCreateTempFile)?;
+
+    log::info!(
+        "[sat_refutation check] Print lemmas file {}",
+        lemmas_file.path().display()
+    );
+    write!(lemmas_file, "{}", lemmas_str).map_err(ExternalError::FailedWriteToTempFile)?;
     log::info!("[sat_refutation check] Invoke oracle");
 
-    let string = format!("(\n{}\n{}\n{}\n)", cnf_path, prelude_path, lemmas_path);
-
-    let output = checker.call(string.as_bytes())?;
-
-    if !output.status.success() {
-        if let Ok(s) = std::str::from_utf8(&output.stderr)
-            && s.contains("interrupted by timeout.")
-        {
-            return Err(CheckerError::Unspecified);
-        }
-        return Err(CheckerError::Unspecified);
-    }
-    let res = output.stdout.as_slice();
-
-    if res == b"true\n" {
-        return Ok(());
-    }
-    Err(CheckerError::Explanation(format!(
-        "External checker {} did not validate step",
-        checker
-    )))
+    check_external(
+        &[
+            cnf_path.display(),
+            prelude_file.path().display(),
+            lemmas_file.path().display(),
+        ],
+        checker,
+    )
 }
 
 pub fn sat_refutation(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
+    conclusion: &[Rc<Term>],
     premise_steps: Vec<&ProofCommand>,
     prelude: &ProblemPrelude,
     config: &SatRefConfig,
 ) -> RuleResult {
+    assert_clause_len(conclusion, 0)?;
+
     if matches!(config, SatRefConfig::None) {
         // TODO: better error message
-        return Err(CheckerError::Explanation(
+        return err!(
             "The `sat_refutation` rule checking requires paths to be given for a SAT \
             solver (`sat-solver`), DRAT checker (`drat-checker`), and an SMT solver \
-            (`smt-solver`) via the external-tools option"
-                .to_owned(),
-        ));
+            (`smt-solver`) via the external-tools option",
+        );
     }
 
     // Create the DIMACS file from the premises and the lemmas.
@@ -205,7 +202,8 @@ pub fn sat_refutation(
                 let (choice_var_name, _) = &bindings[0];
                 let mut choice_dependencies = Vec::new();
                 let univ_vars = pool
-                    .collect_binders(body, Binder::Choice)
+                    .choice_subterms(body)
+                    .clone()
                     .iter()
                     .map(|c| {
                         choice_dependencies.push(c.clone());
@@ -269,7 +267,7 @@ pub fn sat_refutation(
                 &mut sat_clause_to_lemma,
                 &mut term_to_var,
                 true,
-            );
+            )?;
             // Note that I have to get these lemmas aligned with the
             // order in which they are printed in the CNF, which is
             // guaranteed if I follow the same order of
@@ -279,7 +277,7 @@ pub fn sat_refutation(
                     clause_id_to_lemma.get(&i).map(|lemma| {
                         if handling_choice {
                             let choice_assertions: Vec<_> = pool
-                                .collect_binders(lemma, Binder::Choice)
+                                .choice_subterms(lemma)
                                 .iter()
                                 .map(|epsilon| epsilon_to_assertion[epsilon].clone())
                                 .collect();
@@ -319,7 +317,7 @@ pub fn sat_refutation(
                     .map(|(k, v)| {
                         // collect choices before we apply substitution in lemma
                         let choice_assertions: Vec<_> = pool
-                            .collect_binders(k, Binder::Choice)
+                            .choice_subterms(k)
                             .iter()
                             .map(|epsilon| epsilon_to_assertion[epsilon].clone())
                             .collect();
@@ -353,21 +351,22 @@ pub fn sat_refutation(
             };
 
             if clause_id_to_lemma.len() != lemmas.len() {
-                return Err(CheckerError::Explanation(format!(
+                return err!(
                     "{} lemmas in CNF but {} lemma terms",
                     clause_id_to_lemma.len(),
-                    lemmas.len()
-                )));
+                    lemmas.len(),
+                );
             }
 
             sat_refutation_external_check(
                 pool,
-                cnf_path,
+                &cnf_path,
                 &prelude,
                 checker,
                 &lemmas,
                 &rw_lemmas_to_th_ids,
-            )
+            )?;
+            Ok(())
         }
         SatRefConfig::Sat(external::SatTools {
             sat_solver,
@@ -380,73 +379,63 @@ pub fn sat_refutation(
                 &mut sat_clause_to_lemma,
                 &mut term_to_var,
                 false,
+            )?;
+
+            let (core_path, _) =
+                external::get_core_and_lrat_files(&cnf_path, sat_solver, drat_checker)?;
+            let core_lemmas = external::parse_core_lemmas(&core_path, &sat_clause_to_lemma)?;
+
+            log::info!(
+                "[sat_refutation check] Check {} core lemmas",
+                core_lemmas.len()
             );
 
-            match external::get_core_lemmas(
-                cnf_path.as_str(),
-                &sat_clause_to_lemma,
-                sat_solver,
-                drat_checker,
-            ) {
-                Ok(core_lemmas) => {
-                    log::info!(
-                        "[sat_refutation check] Check {} core lemmas",
-                        core_lemmas.len()
-                    );
-
-                    // for each core lemma, we will run cvc5, parse the proof in, and check it
-                    for lemma in &core_lemmas {
-                        let mut lemma_choices = Vec::new();
-                        let lemma = if handling_choice {
-                            &lemma
-                                .iter()
-                                .map(|l| {
-                                    pool.collect_binders(l, Binder::Choice).iter().for_each(
-                                        |epsilon| {
-                                            lemma_choices.push(epsilon.clone());
-                                        },
-                                    );
-                                    substitution.apply(pool, l)
-                                })
-                                .collect::<Vec<Rc<Term>>>()
-                        } else {
-                            lemma
-                        };
-                        // build assertions
-                        let mut assertions = Vec::new();
-                        lemma.iter().for_each(|l| {
-                            assertions.push(build_term!(pool, (not {l.clone()})));
-                        });
-                        lemma_choices.iter().for_each(|epsilon| {
-                            if !epsilon_to_assertion.contains_key(epsilon) {
-                                log::debug!(
-                                    "\t[sat_refutation check] choice not in map: {:?}\nmap: {:?}",
-                                    epsilon,
-                                    epsilon_to_assertion
-                                );
-                                unreachable!();
-                            }
-                            assertions.push(epsilon_to_assertion[epsilon].clone());
-                        });
-
-                        log::debug!("\t[sat_refutation check] Check lemma: {:?}", lemma);
-                        let problem = external::get_problem_string(pool, &prelude, &assertions);
-
-                        if let Err(e) =
-                            external::get_solver_proof(pool, problem.clone(), smt_solver)
-                        {
-                            log::debug!(
-                                "\t[sat_refutation check] Failed to check with problem:\n{}",
-                                problem
-                            );
-                            return Err(CheckerError::External(e));
-                        }
+            // for each core lemma, we will run cvc5, parse the proof in, and check it
+            for lemma in &core_lemmas {
+                let mut lemma_choices = Vec::new();
+                let lemma = if handling_choice {
+                    &lemma
+                        .iter()
+                        .map(|l| {
+                            pool.choice_subterms(l).iter().for_each(|epsilon| {
+                                lemma_choices.push(epsilon.clone());
+                            });
+                            substitution.apply(pool, l)
+                        })
+                        .collect::<Vec<Rc<Term>>>()
+                } else {
+                    lemma
+                };
+                // build assertions
+                let mut assertions = Vec::new();
+                lemma.iter().for_each(|l| {
+                    assertions.push(build_term!(pool, (not {l.clone()})));
+                });
+                lemma_choices.iter().for_each(|epsilon| {
+                    if !epsilon_to_assertion.contains_key(epsilon) {
+                        log::debug!(
+                            "\t[sat_refutation check] choice not in map: {:?}\nmap: {:?}",
+                            epsilon,
+                            epsilon_to_assertion
+                        );
+                        unreachable!();
                     }
-                    log::info!("[sat_refutation check] All successfully checked");
-                    Ok(())
+                    assertions.push(epsilon_to_assertion[epsilon].clone());
+                });
+
+                log::debug!("\t[sat_refutation check] Check lemma: {:?}", lemma);
+                let problem = external::get_problem_string(&prelude, &assertions);
+
+                if let Err(e) = external::get_solver_proof(pool, problem.clone(), smt_solver) {
+                    log::debug!(
+                        "\t[sat_refutation check] Failed to check with problem:\n{}",
+                        problem
+                    );
+                    return Err(CheckerError::External(e));
                 }
-                Err(e) => Err(CheckerError::External(e)),
             }
+            log::info!("[sat_refutation check] All successfully checked");
+            Ok(())
         }
     }
 }

@@ -3,7 +3,8 @@
 #![cfg(test)]
 
 use super::*;
-use crate::ast::pool::PrimitivePool;
+use crate::ast::{build_sort, pool::Pool};
+use rug::Rational;
 
 const ERROR_MESSAGE: &str = "parser error during test";
 
@@ -11,7 +12,7 @@ const ERROR_MESSAGE: &str = "parser error during test";
 const TEST_CONFIG: Config = Config::new().apply_function_defs(true);
 
 pub fn parse_terms<const N: usize>(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     definitions: &str,
     terms: [&str; N],
 ) -> [Rc<Term>; N] {
@@ -24,8 +25,13 @@ pub fn parse_terms<const N: usize>(
     })
 }
 
-pub fn parse_term(pool: &mut PrimitivePool, input: &str) -> Rc<Term> {
-    Parser::new(pool, TEST_CONFIG, input.into())
+pub fn parse_term(pool: &mut Pool, input: &str) -> Rc<Term> {
+    parse_term_with_config(pool, TEST_CONFIG, input)
+}
+
+/// Same as [`parse_term`], but uses the given parser configuration.
+pub fn parse_term_with_config(pool: &mut Pool, config: Config, input: &str) -> Rc<Term> {
+    Parser::new(pool, config, input.into())
         .and_then(|mut parser| parser.parse_term())
         .expect(ERROR_MESSAGE)
 }
@@ -33,14 +39,19 @@ pub fn parse_term(pool: &mut PrimitivePool, input: &str) -> Rc<Term> {
 /// Tries to parse a term from a `&str`, expecting it to fail. Returns the error encountered, or
 /// panics if no error is encountered.
 pub fn parse_term_err(input: &str) -> Error {
-    let mut pool = PrimitivePool::new();
-    Parser::new(&mut pool, TEST_CONFIG, input.into())
+    parse_term_err_with_config(TEST_CONFIG, input)
+}
+
+/// Same as [`parse_term_err`], but uses the given parser configuration.
+pub fn parse_term_err_with_config(config: Config, input: &str) -> Error {
+    let mut pool = Pool::new();
+    Parser::new(&mut pool, config, input.into())
         .and_then(|mut p| p.parse_term())
         .expect_err("expected error")
 }
 
 /// Parses a proof from a `&str`. Panics if any error is encountered.
-pub fn parse_proof(pool: &mut PrimitivePool, input: &str) -> Proof {
+pub fn parse_proof(pool: &mut Pool, input: &str) -> Proof {
     Parser::new(pool, TEST_CONFIG, input.into())
         .expect(ERROR_MESSAGE)
         .parse_proof()
@@ -49,21 +60,21 @@ pub fn parse_proof(pool: &mut PrimitivePool, input: &str) -> Proof {
 
 /// Tries to parse a proof from a `&str`, expecting it to fail. Returns the error encountered, or
 /// panics if no error is encountered.
-pub fn parse_proof_err(pool: &mut PrimitivePool, input: &str) -> Error {
+pub fn parse_proof_err(pool: &mut Pool, input: &str) -> Error {
     Parser::new(pool, TEST_CONFIG, input.into())
         .and_then(|mut p| p.parse_proof())
         .expect_err("expected error")
 }
 
 /// Parses a problem from a `&str`. Panics if any error is encountered.
-fn parse_problem(pool: &mut PrimitivePool, input: &str) -> Problem {
+fn parse_problem(pool: &mut Pool, input: &str) -> Problem {
     Parser::new(pool, TEST_CONFIG, input.into())
         .expect(ERROR_MESSAGE)
         .parse_problem()
         .expect(ERROR_MESSAGE)
 }
 
-fn run_parser_tests(pool: &mut PrimitivePool, cases: &[(&str, Term)]) {
+fn run_parser_tests(pool: &mut Pool, cases: &[(&str, Term)]) {
     for (case, expected) in cases {
         let got = parse_term(pool, case);
         assert_eq!(expected, &*got);
@@ -74,7 +85,7 @@ fn run_parser_tests(pool: &mut PrimitivePool, cases: &[(&str, Term)]) {
 fn test_hash_consing() {
     use indexmap::IndexSet;
 
-    let mut pool = PrimitivePool::new();
+    let mut pool = Pool::new();
     let input = "(-
         (-
             (+ 1 2)
@@ -115,16 +126,19 @@ fn test_hash_consing() {
 
 #[test]
 fn test_constant_terms() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     assert_eq!(Term::new_int(42), *parse_term(&mut p, "42"));
     assert_eq!(Term::new_real((3, 2)), *parse_term(&mut p, "1.5"));
     assert_eq!(Term::new_string("foo"), *parse_term(&mut p, "\"foo\""));
     assert_eq!(Term::new_bv(0, 4), *parse_term(&mut p, "(_ bv0 4)"));
+    assert_eq!(Term::new_bv(255, 8), *parse_term(&mut p, "(_ bv255 8)"));
+    assert_eq!(Term::new_bv(0, 8), *parse_term(&mut p, "(_ bv256 8)"));
+    assert_eq!(Term::new_bv(44, 8), *parse_term(&mut p, "(_ bv300 8)"));
 }
 
 #[test]
 fn test_arithmetic_ops() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let [one, two, three, five, seven] = [1, 2, 3, 5, 7].map(|n| p.add(Term::new_int(n)));
     let cases = [
         (
@@ -150,11 +164,23 @@ fn test_arithmetic_ops() {
         parse_term_err("(+ (- 1 2) (* 3.0 4.2))"),
         Error::Parser(ParserError::SortError(_), _, _),
     ));
+
+    // A division of two integer constants is interpreted as a rational literal, but only if it
+    // has exactly two arguments
+    let config = TEST_CONFIG.allow_int_real_subtyping(true);
+    assert_eq!(
+        *parse_term_with_config(&mut p, config, "(/ 1 2)"),
+        Term::new_real(Rational::from((1, 2))),
+    );
+    assert!(matches!(
+        parse_term_with_config(&mut p, config, "(/ 1 2 5)").as_ref(),
+        Term::Op(Operator::RealDiv, args) if args.len() == 3,
+    ));
 }
 
 #[test]
 fn test_logic_ops() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let [zero, one, two, three, four] = [0, 1, 2, 3, 4].map(|n| p.add(Term::new_int(n)));
     let cases = [
         (
@@ -227,7 +253,7 @@ fn test_logic_ops() {
 
 #[test]
 fn test_ite() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let [one, two, three] = [1, 2, 3].map(|n| p.add(Term::new_int(n)));
     let cases = [
         (
@@ -258,7 +284,7 @@ fn test_ite() {
 
 #[test]
 fn test_quantifiers() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let bool_sort = p.add_sort(Sort::Bool);
     let real_sort = p.add_sort(Sort::Real);
     let cases = [
@@ -298,7 +324,7 @@ fn test_quantifiers() {
 
 #[test]
 fn test_choice_terms() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let bool_sort = p.add_sort(Sort::Bool);
     let int_sort = p.add_sort(Sort::Int);
     let cases = [
@@ -328,7 +354,7 @@ fn test_choice_terms() {
 
 #[test]
 fn test_let_terms() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let bool_sort = p.add_sort(Sort::Bool);
     let int_sort = p.add_sort(Sort::Int);
     let cases = [
@@ -355,7 +381,7 @@ fn test_let_terms() {
 
 #[test]
 fn test_lambda_terms() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let int_sort = p.add_sort(Sort::Int);
     let cases = [
         ("(lambda ((x Int)) x)", {
@@ -384,7 +410,7 @@ fn test_lambda_terms() {
 
 #[test]
 fn test_annotated_terms() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let zero = Term::new_int(0);
     let [two, three] = [2, 3].map(|n| p.add(Term::new_int(n)));
     let cases = [
@@ -416,7 +442,7 @@ fn test_annotated_terms() {
 
 #[test]
 fn test_declare_fun() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
 
     parse_terms(
         &mut p,
@@ -438,7 +464,7 @@ fn test_declare_fun() {
 
 #[test]
 fn test_declare_sort() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
 
     parse_terms(
         &mut p,
@@ -457,13 +483,13 @@ fn test_declare_sort() {
         (declare-fun x () T)",
         ["x"],
     );
-    let expected_sort = p.add_sort(Sort::Atom("T".into(), Box::new([])));
+    let expected_sort = build_sort!(p, (Atom "T"));
     assert_eq!(p.add(Term::new_var("x", expected_sort)), got);
 }
 
 #[test]
 fn test_define_fun() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let [got] = parse_terms(
         &mut p,
         "(define-fun add ((a Int) (b Int)) Int (+ a b))",
@@ -486,7 +512,7 @@ fn test_define_fun() {
 
 #[test]
 fn test_define_fun_rec() {
-    fn run_test(pool: &mut PrimitivePool, problem: &str, expected_premises: &[&str]) {
+    fn run_test(pool: &mut Pool, problem: &str, expected_premises: &[&str]) {
         let mut parser = Parser::new(pool, TEST_CONFIG, problem.into()).expect(ERROR_MESSAGE);
         let got = parser.parse_problem().expect(ERROR_MESSAGE).premises;
         assert_eq!(expected_premises.len(), got.len());
@@ -496,7 +522,7 @@ fn test_define_fun_rec() {
             assert!(got.contains(&expected));
         }
     }
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
 
     run_test(
         &mut p,
@@ -526,7 +552,7 @@ fn test_define_fun_rec() {
 
 #[test]
 fn test_define_sort() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let [got] = parse_terms(
         &mut p,
         "(define-sort booool () Bool)",
@@ -557,7 +583,7 @@ fn test_define_sort() {
 
 #[test]
 fn test_assume() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let input = "
         (assume h1 true)
         (assume h2 (or true false) :ignore \"extra\" :attributes)
@@ -584,7 +610,7 @@ fn test_assume() {
 
 #[test]
 fn test_step() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let input = "
         (step t1 (cl (= (+ 2 3) (- 1 2))) :rule rule-name)
         (step t2 (cl) :rule rule-name :premises (t1))
@@ -655,14 +681,14 @@ fn test_step() {
 
 #[test]
 fn test_premises_in_subproofs() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let input = "
         (assume h1 true)
         (assume h2 true)
         (anchor :step t3)
         (step t3.t1 (cl) :rule rule-name :premises (h1 h2))
         (step t3.t2 (cl) :rule rule-name :premises (t3.t1 h1 h2))
-        (step t3 (cl) :rule rule-name :premises (h1 t3.t1 h2 t3.t2))
+        (step t3 (cl) :rule rule-name :premises (h2 h1))
     ";
     let proof = parse_proof(&mut p, input);
     assert_eq!(proof.commands.len(), 3);
@@ -699,16 +725,78 @@ fn test_premises_in_subproofs() {
             id: "t3".into(),
             clause: Vec::new(),
             rule: "rule-name".into(),
-            premises: vec![(0, 0), (1, 0), (0, 1), (1, 1)],
+            premises: vec![(0, 1), (0, 0)],
             args: Vec::new(),
             discharge: Vec::new(),
         })
     );
+
+    // The step that ends a subproof can't use the commands inside that same subproof as premises
+    let bad_inputs = [
+        "(anchor :step t1)
+        (step t1.t1 (cl) :rule rule-name)
+        (step t1 (cl) :rule rule-name :premises (t1.t1))",
+        "(anchor :step t1)
+        (assume t1.h1 true)
+        (step t1.t1 (cl) :rule rule-name)
+        (step t1 (cl) :rule rule-name :premises (t1.h1))",
+        "(anchor :step t1)
+        (anchor :step t1.t1)
+        (step t1.t1.t1 (cl) :rule rule-name)
+        (step t1.t1 (cl) :rule rule-name)
+        (step t1 (cl) :rule rule-name :premises (t1.t1))",
+    ];
+    for input in bad_inputs {
+        assert!(matches!(
+            parse_proof_err(&mut p, input),
+            Error::Parser(ParserError::PremiseInsideClosedSubproof(_), _, _)
+        ));
+    }
+}
+
+#[test]
+fn test_repeated_step_ids() {
+    let mut p = Pool::new();
+    let cases = [
+        // In the same scope
+        "(assume h1 true) (step h1 (cl) :rule hole)",
+        // An id from an enclosing subproof
+        "(assume h1 true)
+        (anchor :step t2)
+        (step h1 (cl) :rule hole)
+        (step t2 (cl) :rule hole)",
+        // An id from a sibling subproof, which is not visible anymore
+        "(anchor :step t1)
+        (step s (cl) :rule hole)
+        (step t1 (cl) :rule hole)
+        (anchor :step t2)
+        (step s (cl) :rule hole)
+        (step t2 (cl) :rule hole)",
+        "(anchor :step t1)
+        (assume a0 true)
+        (step t1.t1 (cl) :rule hole)
+        (step t1 (cl) :rule hole)
+        (anchor :step t2)
+        (assume a0 true)
+        (step t2.t1 (cl) :rule hole)
+        (step t2 (cl) :rule hole)",
+        // An id from a subproof that was already closed
+        "(anchor :step t1)
+        (step s (cl) :rule hole)
+        (step t1 (cl) :rule hole)
+        (step s (cl) :rule hole)",
+    ];
+    for input in cases {
+        assert!(matches!(
+            parse_proof_err(&mut p, input),
+            Error::Parser(ParserError::RepeatedStepId(_), _, _),
+        ));
+    }
 }
 
 #[test]
 fn test_assumes_after_steps_in_subproofs() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let bad_input = "
         (assume h1 true)
         (assume h2 true)
@@ -727,7 +815,7 @@ fn test_assumes_after_steps_in_subproofs() {
 
 #[test]
 fn test_bitvectors() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let cases = [
         (
             "(assume a0 (not (bvuge (bvcomp (_ bv1 4) (_ bv1 4)) (_ bv1 1))))",
@@ -753,11 +841,32 @@ fn test_bitvectors() {
         assert_eq!(proof.commands.len(), 1);
         assert_eq!(&proof.commands[0], &expected_value);
     }
+
+    assert!(matches!(
+        parse_term_err("(_ bv 4)"),
+        Error::Parser(ParserError::WrongNumberOfArgs(_, 1), _, _),
+    ));
+    assert!(matches!(
+        parse_term_err("(_ bvfoo 4)"),
+        Error::Parser(ParserError::InvalidIndexedOp(_), _, _),
+    ));
+    assert!(matches!(
+        parse_term_err("(_ bv5 0)"),
+        Error::Parser(ParserError::WrongValueOfArgs(_, _), _, _),
+    ));
+    assert!(matches!(
+        parse_term_err("(_ bv5 99999999999999999999999)"),
+        Error::Parser(ParserError::WrongValueOfArgs(_, _), _, _),
+    ));
+    assert!(matches!(
+        parse_term_err("((as const (Array Int (_ BitVec 99999999999999999999999))) #b0)"),
+        Error::Parser(ParserError::WrongValueOfArgs(_, _), _, _),
+    ));
 }
 
 #[test]
 fn test_indexed_operators() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let cases = [
         (
             "(assume a0 (= ((_ zero_extend 2) #b100) #b00100))",
@@ -787,14 +896,133 @@ fn test_indexed_operators() {
         assert_eq!(proof.commands.len(), 1);
         assert_eq!(&proof.commands[0], &expected_value);
     }
+
+    let config = TEST_CONFIG.allow_higher_order_indexed_ops(true);
+    assert!(matches!(
+        parse_term_err_with_config(config, "(extract 3)"),
+        Error::Parser(ParserError::WrongNumberOfArgs(_, 1), _, _),
+    ));
+    assert!(matches!(
+        parse_term_err_with_config(config, "(bv (+ 1 2) 4)"),
+        Error::Parser(ParserError::ExpectedIntegerConstant(_), _, _),
+    ));
+
+    let term = parse_term(&mut p, "((_ tuple.select 1) (tuple 1 true))");
+    assert_eq!(*p.sort(&term), Sort::Bool);
+}
+
+#[test]
+fn test_symbol_shadowing() {
+    let mut p = Pool::new();
+
+    // Declared symbols shadow built-in operators
+    let definitions = "
+        (declare-const abs Int)
+        (declare-const int.pow2 Int)
+        (declare-const tuple Int)
+        (declare-const and Int)
+        (declare-const re.none Int)
+    ";
+    let terms = ["abs", "int.pow2", "tuple", "and", "re.none"];
+    let parsed = parse_terms(&mut p, definitions, terms);
+    for (term, name) in parsed.iter().zip(["abs", "int.pow2", "tuple", "and"]) {
+        assert_eq!(term.as_var(), Some(name));
+    }
+
+    // So do bound variables
+    let [term] = parse_terms(&mut p, "", ["(forall ((abs Bool)) abs)"]);
+    let (_, _, inner) = term.as_binder().unwrap();
+    assert_eq!(inner.as_var(), Some("abs"));
+
+    // Function definitions shadow declarations
+    let definitions = "(declare-const k Int) (define-fun k () Int 5)";
+    let [k] = parse_terms(&mut p, definitions, ["k"]);
+    assert_eq!(*k, Term::new_int(5));
+
+    // Symbols declared in the problem are not in scope in Rare rules
+    let input = Input {
+        problem: "(declare-const abs Int)".into(),
+        proof: "".into(),
+        rare_rules: Some(
+            "(declare-rare-rule abs-abs ((x Int)) :args (x) :conclusion (= (abs (abs x)) (abs x)))"
+                .into(),
+        ),
+    };
+    let _ = parse_with_pool(input, TEST_CONFIG, &mut p).unwrap();
+}
+
+#[test]
+fn test_builtin_sort_names() {
+    let mut p = Pool::new();
+    for input in [
+        "(declare-sort Bool 0)",
+        "(declare-sort BitVec 0)",
+        "(define-sort Int () Bool)",
+        "(declare-datatype Real ((A) (B)))",
+        "(declare-datatypes ((String 0)) (((A) (B))))",
+    ] {
+        let err = Parser::new(&mut p, TEST_CONFIG, input.into())
+            .and_then(|mut parser| parser.parse_problem())
+            .expect_err("expected error");
+        assert!(matches!(
+            err,
+            Error::Parser(ParserError::RedeclaredBuiltinSort(_), _, _)
+        ));
+    }
+}
+
+#[test]
+fn test_bv_widths() {
+    let mut p = Pool::new();
+
+    // Widths up to `u32::MAX` are accepted
+    let term = parse_term(&mut p, "((_ zero_extend 4294967293) #b11)");
+    assert_eq!(*p.sort(&term), Sort::BitVec(u32::MAX));
+
+    // Width arguments must be between 1 and `u32::MAX`
+    for input in [
+        "(_ bv0 4294967296)",
+        "(@bv 0 0)",
+        "(@bv 0 4294967296)",
+        "((_ int_to_bv 0) 5)",
+        "((_ int_to_bv (- 1)) 5)",
+        "((_ int_to_bv 4294967296) 5)",
+        "((as const (Array Int (_ BitVec 0))) #b0)",
+        "((as const (Array Int (_ BitVec 4294967296))) #b0)",
+    ] {
+        assert!(
+            matches!(
+                parse_term_err(input),
+                Error::Parser(ParserError::WrongValueOfArgs(_, _), _, _),
+            ),
+            "{input}"
+        );
+    }
+
+    // So must the width of the result of an operator
+    for input in [
+        "((_ zero_extend 4294967294) #b11)",
+        "((_ zero_extend 18446744073709551615) #b11)",
+        "((_ sign_extend 4294967294) #b11)",
+        "((_ repeat 0) #b11)",
+        "((_ repeat 2147483648) #b11)",
+        "(concat ((_ zero_extend 4294967293) #b11) #b1)",
+    ] {
+        assert!(
+            matches!(
+                parse_term_err(input),
+                Error::Parser(ParserError::InvalidBvWidth(_), _, _),
+            ),
+            "{input}"
+        );
+    }
 }
 
 #[test]
 fn test_qualified_operators() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let cases = [("((as const (Array Int Real)) 0.0)", {
-        let [int, real] = [Sort::Int, Sort::Real].map(|s| p.add_sort(s));
-        let sort = p.add_sort(Sort::Array(int, real));
+        let sort = build_sort!(p, (Array Int Real));
         Term::AsOp(
             QualifiedOperator::Const,
             sort,
@@ -814,8 +1042,105 @@ fn test_qualified_operators() {
 }
 
 #[test]
+fn test_custom_operators() {
+    let mut p = Pool::new();
+    let term = parse_term(&mut p, "(str.rev \"abc\")");
+    assert_eq!(p.sort(&term).as_ref(), &Sort::String);
+
+    let term = parse_term(&mut p, "(str.to_lower \"abc\")");
+    assert_eq!(p.sort(&term).as_ref(), &Sort::String);
+
+    let term = parse_term(&mut p, "(str.to_upper \"abc\")");
+    assert_eq!(p.sort(&term).as_ref(), &Sort::String);
+
+    let term = parse_term(&mut p, "(str.update \"abc\" 1 \"x\")");
+    assert_eq!(p.sort(&term).as_ref(), &Sort::String);
+
+    assert!(matches!(
+        parse_term_err("(str.rev 1)"),
+        Error::Parser(ParserError::SortError(_), _, _),
+    ));
+    assert!(matches!(
+        parse_term_err("(str.update \"abc\" \"1\" \"x\")"),
+        Error::Parser(ParserError::SortError(_), _, _),
+    ));
+    assert!(matches!(
+        parse_term_err("(str.update \"abc\" 1)"),
+        Error::Parser(ParserError::WrongNumberOfArgs(_, _), _, _),
+    ));
+
+    let term = parse_term(&mut p, "(int.pow2 3)");
+    assert_eq!(p.sort(&term).as_ref(), &Sort::Int);
+
+    let term = parse_term(&mut p, "(int.ispow2 3)");
+    assert_eq!(p.sort(&term).as_ref(), &Sort::Bool);
+
+    let term = parse_term(&mut p, "(sin real.pi)");
+    assert_eq!(p.sort(&term).as_ref(), &Sort::Real);
+
+    let term = parse_term(&mut p, "(str.indexof_re \"abc\" re.all 0)");
+    assert_eq!(p.sort(&term).as_ref(), &Sort::Int);
+
+    assert!(matches!(
+        parse_term_err("(sin 1)"),
+        Error::Parser(ParserError::SortError(_), _, _),
+    ));
+}
+
+#[test]
+fn test_parametric_custom_operators() {
+    let mut p = Pool::new();
+    let [int, string] = [Sort::Int, Sort::String].map(|s| p.add_sort(s));
+
+    let term = parse_term(
+        &mut p,
+        "(set.union (set.singleton \"a\") (set.singleton \"b\"))",
+    );
+    assert_eq!(p.sort(&term).as_ref(), &Sort::Set(string));
+
+    let term = parse_term(&mut p, "(set.member 1 (set.singleton 2))");
+    assert_eq!(p.sort(&term).as_ref(), &Sort::Bool);
+
+    let term = parse_term(&mut p, "(set.card (set.singleton 1))");
+    assert_eq!(p.sort(&term).as_ref(), &Sort::Int);
+
+    let term = parse_term(&mut p, "(rel.tclosure (set.singleton (tuple 1 2)))");
+    let pair = p.add_sort(Sort::Tuple(vec![int.clone(), int]));
+    assert_eq!(p.sort(&term).as_ref(), &Sort::Set(pair));
+
+    let term = parse_term(&mut p, "tuple.unit");
+    assert_eq!(p.sort(&term).as_ref(), &Sort::Tuple(Vec::new()));
+
+    assert!(matches!(
+        parse_term_err("(set.member 1 (set.singleton \"a\"))"),
+        Error::Parser(ParserError::SortError(_), _, _),
+    ));
+    assert!(matches!(
+        parse_term_err("(set.card 1)"),
+        Error::Parser(ParserError::SortError(_), _, _),
+    ));
+    assert!(matches!(
+        parse_term_err("(rel.tclosure (set.singleton (tuple 1 \"a\")))"),
+        Error::Parser(ParserError::SortError(_), _, _),
+    ));
+    assert!(matches!(
+        parse_term_err("(rel.tclosure (set.singleton (tuple 1 2 3)))"),
+        Error::Parser(ParserError::SortError(_), _, _),
+    ));
+
+    // Like in RARE rules, terms whose sort is a sort variable are accepted
+    let [member, card] = parse_terms(
+        &mut p,
+        "(declare-const @T0 Type) (declare-const x @T0)",
+        ["(set.member x (set.singleton 1))", "(set.card x)"],
+    );
+    assert_eq!(p.sort(&member).as_ref(), &Sort::Bool);
+    assert_eq!(p.sort(&card).as_ref(), &Sort::Int);
+}
+
+#[test]
 fn test_proofs_with_extra_parens() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     let proof = parse_proof(&mut p, "( (assume h1 true) )");
     assert_eq!(proof.commands.len(), 1);
     assert_eq!(
@@ -833,31 +1158,31 @@ fn test_proofs_with_extra_parens() {
     // Extra set of parens
     assert!(matches!(
         parse_proof_err(&mut p, "(( (assume h1 true) ))"),
-        Error::Parser(ParserError::UnexpectedToken(Token::OpenParen), _, _)
+        Error::Parser(ParserError::UnexpectedToken(t), _, _) if t == "("
     ));
 
     // Stuff after final closing parens
     assert!(matches!(
         parse_proof_err(&mut p, "( (assume h1 true) ) (assume h2 false)"),
-        Error::Parser(ParserError::UnexpectedToken(Token::OpenParen), _, _)
+        Error::Parser(ParserError::UnexpectedToken(t), _, _) if t == "("
     ));
 
     // Missing closing parens
     assert!(matches!(
         parse_proof_err(&mut p, "( (assume h1 true)"),
-        Error::Parser(ParserError::UnexpectedToken(Token::Eof), _, _)
+        Error::Parser(ParserError::UnexpectedToken(t), _, _) if t == "EOF"
     ));
 
     // Missing opening parens
     assert!(matches!(
         parse_proof_err(&mut p, "(assume h1 true) )"),
-        Error::Parser(ParserError::UnexpectedToken(Token::CloseParen), _, _)
+        Error::Parser(ParserError::UnexpectedToken(t), _, _) if t == ")"
     ));
 }
 
 #[test]
 fn test_datatypes() {
-    let mut p = PrimitivePool::new();
+    let mut p = Pool::new();
     // Basic
     parse_problem(
         &mut p,

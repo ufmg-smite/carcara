@@ -3,7 +3,7 @@ use crate::{ast::*, checker::error::CheckerError};
 use rapidhash::RapidHashMap;
 
 pub fn forall_inst(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     _: &mut ContextStack,
     step: &StepNode,
 ) -> Result<Rc<ProofNode>, ElaborationError> {
@@ -58,7 +58,7 @@ pub fn forall_inst(
             pool,
             p.clone(),
             p_prime.clone(),
-        )
+        )?
     };
 
     let or_term = build_term!(pool, (or (not {quantified.clone()}) {p.clone()}));

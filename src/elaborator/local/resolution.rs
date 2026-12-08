@@ -1,15 +1,12 @@
 use crate::{
-    ast::{
-        ContextStack, ProofNode, Rc, StepNode, build_term, match_term,
-        pool::{PrimitivePool, TermPool},
-    },
+    ast::{ContextStack, ProofNode, Rc, StepNode, build_term, match_term, pool::Pool},
     elaborator::{ElaborationError, IdHelper},
-    resolution::{ResolutionTrace, greedy_resolution},
+    resolution::greedy_resolution,
     utils::DedupIterator,
 };
 
 pub fn resolution(
-    pool: &mut PrimitivePool,
+    pool: &mut Pool,
     _: &mut ContextStack,
     step: &StepNode,
 ) -> Result<Rc<ProofNode>, ElaborationError> {
@@ -35,7 +32,7 @@ pub fn resolution(
         }));
 
         return Ok(Rc::new(ProofNode::Step(StepNode {
-            id: ids.next_id(),
+            id: step.id.clone(),
             depth: step.depth,
             clause: Vec::new(),
             rule: "resolution".to_owned(),
@@ -46,35 +43,46 @@ pub fn resolution(
     }
 
     // In some cases, due to a bug in veriT, a resolution step will conclude the empty clause, and
-    // will have multiple premises, of which one has an empty clause as its conclusion. The checker
-    // can already deal with this case safely, but not the elaborator, so if we detect it we skip
-    // elaborating this step. Either way, since this step has a premise which concludes the empty
-    // clause, it is not actually necessary, and will be pruned during post-processing.
-    if step.clause.is_empty() {
-        for p in &step.premises {
-            if p.clause().is_empty() {
-                return Ok(Rc::new(ProofNode::Step(step.clone())));
-            }
-        }
+    // will have multiple premises, of which one has an empty clause as its conclusion. Since that
+    // premise already concludes the empty clause, this step is not actually necessary, so we
+    // replace it with the premise
+    if step.clause.is_empty()
+        && let Some(p) = step.premises.iter().find(|p| p.clause().is_empty())
+    {
+        return Ok(p.clone());
     }
 
     let mut premises: Vec<_> = step.premises.iter().dedup().cloned().collect();
     let premise_clauses: Vec<_> = premises.iter().map(|p| p.clause()).collect();
 
-    let ResolutionTrace { not_not_added, pivot_trace } =
-        greedy_resolution(&step.clause, &premise_clauses, pool, true)
-            .or_else(|first_error| {
-                premises.reverse();
-                let premise_clauses: Vec<_> = premises.iter().map(|p| p.clause()).collect();
-                greedy_resolution(&step.clause, &premise_clauses, pool, true)
-                    .map_err(|_| first_error) // we prefer returning the first error
-            })
-            .map_err(ElaborationError::CouldNotInferPivots)?;
+    let trace = greedy_resolution(&step.clause, &premise_clauses, pool, true)
+        .or_else(|first_error| {
+            premises.reverse();
+            let premise_clauses: Vec<_> = premises.iter().map(|p| p.clause()).collect();
+            // we prefer returning the first error
+            greedy_resolution(&step.clause, &premise_clauses, pool, true).map_err(|_| first_error)
+        })
+        .map_err(ElaborationError::CouldNotInferPivots)?;
 
-    let pivots = pivot_trace
+    let mut pivots: Vec<_> = trace
+        .pivot_trace
         .into_iter()
         .flat_map(|(pivot, polarity)| [pivot, pool.bool_constant(polarity)])
         .collect();
+
+    // If the result of the resolution was just `false`, and it was implicitly eliminated, we make
+    // that explicit by resolving it with a `(cl (not false))` step
+    if trace.false_eliminated {
+        let false_step = Rc::new(ProofNode::Step(StepNode {
+            id: ids.next_id(),
+            depth: step.depth,
+            clause: vec![build_term!(pool, (not {pool.bool_false()}))],
+            rule: "false".to_owned(),
+            ..Default::default()
+        }));
+        premises.push(false_step);
+        pivots.extend([pool.bool_false(), pool.bool_true()]);
+    }
 
     let mut resolution_step = StepNode {
         id: step.id.clone(),
@@ -86,7 +94,7 @@ pub fn resolution(
         ..Default::default()
     };
 
-    if not_not_added {
+    if trace.not_not_added {
         // In this case, where the solver added a double negation implicitly to the concluded term,
         // we remove it from the resolution conclusion, and then add a series of steps to
         // reconstruct it again. More precisely, if the conclusion of the resolution step should
@@ -99,10 +107,10 @@ pub fn resolution(
         // which will become:
         //
         // ```
-        // (step t1 (cl c) :rule resolution :premises ...)
+        // (step t1.t1 (cl c) :rule resolution :premises ...)
         // (step t1.t2 (cl (not (not (not (not c)))) (not c)) :rule not_not)
         // (step t1.t3 (cl (not (not (not (not (not c))))) (not (not c))) :rule not_not)
-        // (step t1.t4 (cl (not (not c))) :rule resolution :premises (t1 t1.t2 t1.t3)
+        // (step t1 (cl (not (not c))) :rule resolution :premises (t1.t1 t1.t2 t1.t3)
         //     :args (c true (not (not (not (not c)))) true))
         // ```
 
@@ -114,8 +122,10 @@ pub fn resolution(
         let quadruple_not_c = build_term!(pool, (not (not {double_not_c.clone()})));
         let quintuple_not_c = build_term!(pool, (not {quadruple_not_c.clone()}));
 
-        // First, we change the conclusion of the resolution step
+        // First, we change the conclusion and id of the resolution step, since the final step is
+        // the one that replaces the original step
         resolution_step.clause = vec![c.clone()];
+        resolution_step.id = ids.next_id();
         let resolution_step = Rc::new(ProofNode::Step(resolution_step));
 
         // Then we add the two `not_not` steps
@@ -142,7 +152,7 @@ pub fn resolution(
             .collect();
 
         Ok(Rc::new(ProofNode::Step(StepNode {
-            id: ids.next_id(),
+            id: step.id.clone(),
             depth: step.depth,
             clause: vec![double_not_c],
             rule: "resolution".to_owned(),

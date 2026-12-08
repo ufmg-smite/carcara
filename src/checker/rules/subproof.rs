@@ -2,7 +2,11 @@ use super::{
     CheckerError, EqualityError, RuleArgs, RuleResult, assert_clause_len, assert_eq,
     assert_is_expected, assert_num_premises, assert_polyeq, get_premise_term,
 };
-use crate::{ast::*, checker::error::SubproofError};
+use crate::{
+    ast::{pool::Pool, *},
+    checker::error::{err, rassert},
+    utils::MultiSet,
+};
 use indexmap::{IndexMap, IndexSet};
 use std::collections::{HashMap, HashSet};
 
@@ -10,6 +14,7 @@ pub fn subproof(
     RuleArgs {
         conclusion,
         pool,
+        context,
         previous_command,
         discharge,
         polyeq_time,
@@ -17,6 +22,13 @@ pub fn subproof(
     }: RuleArgs,
 ) -> RuleResult {
     let previous_command = previous_command.ok_or(CheckerError::MustBeLastStepInSubproof)?;
+
+    // This rule doesn't account for any variables or substitutions introduced by the anchor, so it
+    // can only close subproofs whose anchor has no arguments
+    rassert!(
+        context.last().unwrap().args.is_empty(),
+        "'subproof' rule can't close a subproof whose anchor has arguments"
+    );
 
     assert_clause_len(conclusion, discharge.len() + 1)?;
 
@@ -26,7 +38,7 @@ pub fn subproof(
                 let t = t.remove_negation_err()?;
                 assert_polyeq(term, t, polyeq_time)?;
             }
-            other => return Err(SubproofError::DischargeMustBeAssume(other.id().to_owned()).into()),
+            other => return err!("discharge must be 'assume' command: '{}'", other.id()),
         }
     }
 
@@ -63,15 +75,31 @@ pub fn bind(
     let (phi, phi_prime) = match_term_err!((= p q) = get_premise_term(&previous_command)?)?;
 
     let (left, right) = match_term_err!((= l r) = &conclusion[0])?;
+    assert_no_assigned_vars(pool, &context.last().unwrap().args, right)?;
+
+    // The free variables of the left side, to check that the outer context doesn't substitute in a
+    // variable that a right-hand binding would capture
+    let left_free_vars: Vec<_> = if context.len() > 1 {
+        pool.free_vars(left).iter().cloned().collect()
+    } else {
+        Vec::new()
+    };
 
     let (l_binder, l_bindings, left) = left.as_binder_err()?;
     let (r_binder, r_bindings, right) = right.as_binder_err()?;
     assert_eq(&l_binder, &r_binder)?;
 
+    rassert!(
+        l_bindings.len() == r_bindings.len(),
+        "right and left quantifiers have different number of bindings: {} and {}",
+        l_bindings.len(),
+        r_bindings.len(),
+    );
+
     let [l_bindings, r_bindings] = [l_bindings, r_bindings].map(|b| {
         b.iter()
             .map(|var| pool.add(var.clone().into()))
-            .collect::<IndexSet<_>>()
+            .collect::<Vec<_>>()
     });
 
     // The terms in the quantifiers must be phi and phi'
@@ -84,51 +112,93 @@ pub fn bind(
         .iter()
         .find(|&y| free_vars.contains(y) && !l_bindings.contains(y))
     {
-        let y = y.as_var().unwrap().to_owned();
-        return Err(SubproofError::BindBindingIsFreeVarInPhi(y).into());
+        let y = y.as_var().unwrap();
+        return err!("binding '{y}' appears as free variable in phi");
     }
 
-    // Since we are closing a subproof, we only care about the substitutions that were introduced
-    // in it
-    let context = context.last().unwrap();
-    let context = context.as_ref().unwrap();
-
-    let (xs, ys): (IndexSet<_>, IndexSet<_>) = {
-        let (mut xs, mut ys) = (IndexSet::new(), IndexSet::new());
-        for arg in &context.args {
-            match arg {
-                AnchorArg::Variable((name, _)) if !xs.is_empty() => {
-                    return Err(SubproofError::BindUnexpectedVarArgument(name.clone()).into());
-                }
-                AnchorArg::Variable(var) => {
-                    ys.insert(pool.add(var.clone().into()));
-                }
-                AnchorArg::Assign(var, _) => {
-                    xs.insert(pool.add(var.clone().into()));
-                }
+    // The bindings in the right side also can't capture a variable that the outer context
+    // substitutes in, as in `z := y` with a new binding `y`
+    for v in left_free_vars {
+        let value = context.apply_previous(pool, &v);
+        if value != v {
+            let value_free_vars = pool.free_vars(&value);
+            if let Some(y) = r_bindings.iter().find(|&y| value_free_vars.contains(y)) {
+                let y = y.as_var().unwrap();
+                return err!("binding '{y}' would capture a variable from the outer context");
             }
         }
-        (xs, ys)
-    };
-
-    rassert!(
-        l_bindings.len() == r_bindings.len(),
-        SubproofError::BindDifferentNumberOfBindings(l_bindings.len(), r_bindings.len())
-    );
-
-    let (l_bindings, r_bindings): (IndexSet<_>, IndexSet<_>) = (
-        l_bindings.difference(&r_bindings).cloned().collect(),
-        r_bindings.difference(&r_bindings).cloned().collect(),
-    );
-
-    // `l_bindings` should be a subset of `xs` and `r_bindigns` should be a subset of `ys`
-    if let Some(x) = l_bindings.iter().find(|&x| !xs.contains(x)) {
-        let x = x.as_var().unwrap().to_owned();
-        return Err(SubproofError::BindingIsNotInContext(x).into());
     }
-    if let Some(y) = r_bindings.iter().find(|&y| !ys.contains(y)) {
-        let y = y.as_var().unwrap().to_owned();
-        return Err(SubproofError::BindingIsNotInContext(y).into());
+
+    let args = &context.last().unwrap().args;
+    check_renaming_anchor(pool, args, &l_bindings, &r_bindings)
+}
+
+/// Checks that no variable assigned by the innermost anchor is free in `term`, the right-hand side
+/// of the step that closes it. Inside the anchor, those variables stand for their values, but in
+/// the conclusion they are free again.
+fn assert_no_assigned_vars(pool: &mut Pool, args: &[AnchorArg], term: &Rc<Term>) -> RuleResult {
+    for (name, value) in args.iter().filter_map(AnchorArg::as_assign) {
+        let var = pool.add(Term::new_var(name, pool.sort(value)));
+        if var != *value && pool.free_vars(term).contains(&var) {
+            return err!("variable '{name}' is assigned by the anchor, but is free in '{term}'");
+        }
+    }
+    Ok(())
+}
+
+/// Checks that the arguments of the anchor closed by a `bind` or `bind_let` step rename each
+/// variable in `xs` to the variable in the same position in `ys`.
+///
+/// The anchor must fix every `y_i`, and its substitution must map each `x_i` to `y_i`. It may also
+/// fix the `x_i` variables, but it can't fix or assign any other variable.
+pub(super) fn check_renaming_anchor(
+    pool: &mut Pool,
+    args: &[AnchorArg],
+    xs: &[Rc<Term>],
+    ys: &[Rc<Term>],
+) -> RuleResult {
+    let mut fixed = IndexSet::new();
+
+    // The context composes assignments in order, so a value that was renamed by an earlier
+    // assignment is renamed again. For example, `(:= x y) (:= y x)` maps both `x` and `y` to `y`
+    let mut substitution: IndexMap<Rc<Term>, Rc<Term>> = IndexMap::new();
+
+    for arg in args {
+        match arg {
+            AnchorArg::Variable((name, _)) if !substitution.is_empty() => {
+                return err!("unexpected anchor argument: '{name}'");
+            }
+            AnchorArg::Variable(var) => {
+                let var = pool.add(var.clone().into());
+                // TODO: maybe optimize these `contains` by converting into a hash set?
+                rassert!(
+                    xs.contains(&var) || ys.contains(&var),
+                    "anchor fixes variable '{var}', which is not a binding",
+                );
+                fixed.insert(var);
+            }
+            AnchorArg::Assign(var, value) => {
+                let var = pool.add(var.clone().into());
+                rassert!(
+                    xs.contains(&var),
+                    "anchor assigns variable '{var}', which is not a left-hand binding",
+                );
+                let value = substitution.get(value).unwrap_or(value).clone();
+                substitution.insert(var, value);
+            }
+        }
+    }
+
+    for (x, y) in xs.iter().zip(ys) {
+        if !fixed.contains(y) {
+            let y = y.as_var().unwrap().to_owned();
+            return Err(CheckerError::BindingIsNotInContext(y));
+        }
+        let value = substitution.get(x).unwrap_or(x);
+        rassert!(
+            value == y,
+            "anchor maps '{x}' to '{value}' instead of '{y}'"
+        );
     }
     Ok(())
 }
@@ -148,8 +218,7 @@ pub fn r#let(
     assert_clause_len(conclusion, 1)?;
 
     // Since we are closing a subproof, we only care about the mappings that were introduced in it
-    let context = context.last().unwrap();
-    let args = &context.as_ref().unwrap().args;
+    let args = &context.last().unwrap().args;
     let mappings: IndexMap<Rc<Term>, Rc<Term>> = args
         .iter()
         .filter_map(|arg| {
@@ -171,10 +240,13 @@ pub fn r#let(
     let (previous_u, previous_u_prime) = match_term_err!((= u u_prime) = previous_term)?;
     assert_eq(u, previous_u)?;
     assert_eq(u_prime, previous_u_prime)?;
+    assert_no_assigned_vars(pool, args, u_prime)?;
 
     rassert!(
         let_bindings.len() == mappings.len(),
-        SubproofError::WrongNumberOfLetBindings(mappings.len(), let_bindings.len())
+        "expected {} bindings in 'let' term, got {}",
+        mappings.len(),
+        let_bindings.len(),
     );
 
     let mut pairs: Vec<_> = let_bindings
@@ -182,9 +254,9 @@ pub fn r#let(
         .map(|(x, t)| {
             let sort = pool.sort(t);
             let x_term = pool.add((x.clone(), sort).into());
-            let s = mappings
-                .get(&x_term)
-                .ok_or_else(|| SubproofError::BindingIsNotInContext(x.clone()))?;
+            let Some(s) = mappings.get(&x_term) else {
+                return Err(CheckerError::BindingIsNotInContext(x.clone()));
+            };
             Ok((s, t))
         })
         .collect::<Result<_, CheckerError>>()?;
@@ -196,19 +268,18 @@ pub fn r#let(
         let (a, b) = match_term_err!((= a b) = get_premise_term(premise)?)?;
         rassert!(
             (a, b) == (s, t) || (a, b) == (t, s),
-            SubproofError::PremiseDoesntJustifyLet {
-                substitution: (s.clone(), t.clone()),
-                premise: (a.clone(), b.clone()),
-            }
+            "premise '(= {a} {b})' doesn't justify substitution of '{s}' for '{t}'",
         );
     }
     Ok(())
 }
 
-fn extract_points(quant: Binder, term: &Rc<Term>) -> HashSet<(String, Rc<Term>)> {
+fn extract_points(pool: &mut Pool, quant: Binder, term: &Rc<Term>) -> HashSet<(String, Rc<Term>)> {
     fn find_points(
+        pool: &mut Pool,
         acc: &mut HashSet<(String, Rc<Term>)>,
         seen: &mut HashSet<(Rc<Term>, bool)>,
+        shadowed: &mut MultiSet<String>,
         polarity: bool,
         term: &Rc<Term>,
     ) {
@@ -219,33 +290,57 @@ fn extract_points(quant: Binder, term: &Rc<Term>) -> HashSet<(String, Rc<Term>)>
         seen.insert(key);
 
         if let Some(inner) = term.remove_negation() {
-            return find_points(acc, seen, !polarity, inner);
+            return find_points(pool, acc, seen, shadowed, !polarity, inner);
         }
-        if let Some((_, _, inner)) = term.as_quant() {
-            return find_points(acc, seen, polarity, inner);
+        if let Some((_, bindings, inner)) = term.as_quant() {
+            // When entering a nested quantifier, all variables it binds are shadowed, so we don't
+            // count its points as points for the outer variable
+            shadowed.extend(bindings.iter().map(|(var, _)| var.clone()));
+
+            // The bindings also invalidate the seen cache, so we must use a fresh one
+            find_points(pool, acc, &mut HashSet::new(), shadowed, polarity, inner);
+
+            for (var, _) in bindings {
+                shadowed.remove(var);
+            }
+            return;
         }
+
+        // An equality (= x t) cannot be a point if it contains a shadowed variable. That could
+        // either be `x` itself, or a free variable in `t`.
+        let mut contains_shadowed_var = |a: &str, b: &Rc<Term>| {
+            shadowed.contains(a)
+                || pool
+                    .free_vars(b)
+                    .iter()
+                    .any(|v| shadowed.contains(v.as_var().unwrap()))
+        };
         match polarity {
             true => {
                 if let Some((a, b)) = match_term!((= a b) = term) {
-                    if let Some(a) = a.as_var() {
+                    if let Some(a) = a.as_var()
+                        && !contains_shadowed_var(a, b)
+                    {
                         acc.insert((a.to_owned(), b.clone()));
                     }
-                    if let Some(b) = b.as_var() {
+                    if let Some(b) = b.as_var()
+                        && !contains_shadowed_var(b, a)
+                    {
                         acc.insert((b.to_owned(), a.clone()));
                     }
                 } else if let Some(args) = match_term!((and ...) = term) {
                     for a in args {
-                        find_points(acc, seen, true, a);
+                        find_points(pool, acc, seen, shadowed, true, a);
                     }
                 }
             }
             false => {
                 if let Some((p, q)) = match_term!((=> p q) = term) {
-                    find_points(acc, seen, true, p);
-                    find_points(acc, seen, false, q);
+                    find_points(pool, acc, seen, shadowed, true, p);
+                    find_points(pool, acc, seen, shadowed, false, q);
                 } else if let Some(args) = match_term!((or ...) = term) {
                     for a in args {
-                        find_points(acc, seen, false, a);
+                        find_points(pool, acc, seen, shadowed, false, a);
                     }
                 }
             }
@@ -253,8 +348,14 @@ fn extract_points(quant: Binder, term: &Rc<Term>) -> HashSet<(String, Rc<Term>)>
     }
 
     let mut result = HashSet::new();
-    let mut seen = HashSet::new();
-    find_points(&mut result, &mut seen, quant == Binder::Exists, term);
+    find_points(
+        pool,
+        &mut result,
+        &mut HashSet::new(),
+        &mut MultiSet::new(),
+        quant == Binder::Exists,
+        term,
+    );
     result
 }
 
@@ -272,6 +373,7 @@ pub fn onepoint(
     assert_clause_len(conclusion, 1)?;
 
     let (left, right) = match_term_err!((= l r) = &conclusion[0])?;
+    assert_no_assigned_vars(pool, &context.last().unwrap().args, right)?;
     let (quant, l_bindings, left) = left.as_quant_err()?;
     let (r_bindings, right) = match right.as_quant() {
         Some((q, b, t)) => {
@@ -293,22 +395,33 @@ pub fn onepoint(
         }
     );
 
-    let points = extract_points(quant, left);
+    let points = extract_points(pool, quant, left);
+
+    let assigned: HashSet<String> = context
+        .last()
+        .unwrap()
+        .args
+        .iter()
+        .filter_map(AnchorArg::as_assign)
+        .map(|(name, _)| name.clone())
+        .collect();
 
     // Since a substitution may use a variable introduced in a previous substitution, we apply the
-    // substitution to the points in order to replace these variables by their value.
+    // substitution to the points in order to replace these variables by their value. We skip points
+    // whose right-hand side is a variable assigned in this anchor, like `(= x x)`, or `(= x y)` with
+    // `(= y x)`, since they would justify any assignment.
     let points: HashSet<_> = points
         .into_iter()
+        .filter(|(_, t)| !t.as_var().is_some_and(|v| assigned.contains(v)))
         .map(|(x, t)| (x, context.apply(pool, &t)))
         .collect();
 
     let context = context.last().unwrap();
-    let context = context.as_ref().unwrap();
     let mut mappings = context.args.iter().filter_map(AnchorArg::as_assign);
 
     // For each substitution (:= x t) in the context, the equality (= x t) must appear in phi
     if let Some((k, v)) = mappings.find(|&(k, v)| !points.contains(&(k.clone(), v.clone()))) {
-        return Err(SubproofError::NoPointForSubstitution(k.clone(), v.clone()).into());
+        return err!("substitution '(:= {k} {v})' doesn't appear as a point in phi");
     }
 
     // Here we check that the right variables were eliminated. Using the notation in the
@@ -339,7 +452,10 @@ pub fn onepoint(
     let point_vars: HashSet<_> = point_vars.iter().collect();
 
     if var_args != r_bindings.as_ref() {
-        return Err(SubproofError::OnepointWrongRightBindings(BindingList(var_args)).into());
+        return err!(
+            "expected binding list in right-hand side to be '{}'",
+            BindingList(var_args),
+        );
     }
 
     let l_bindings: HashSet<_> = l_bindings.iter().collect();
@@ -350,7 +466,10 @@ pub fn onepoint(
     let expected = &var_args | &point_vars;
     if l_bindings != expected {
         let expected: Vec<_> = expected.into_iter().cloned().collect();
-        return Err(SubproofError::OnepointWrongLeftBindings(BindingList(expected)).into());
+        return err!(
+            "expected binding list in left-hand side to be '{}'",
+            BindingList(expected),
+        );
     }
 
     Ok(())
@@ -386,10 +505,18 @@ fn generic_skolemization_rule(
         current_phi = context.apply_previous(pool, &current_phi);
     }
 
-    let context = context.last().unwrap();
-    let args = context.as_ref().unwrap().args.iter();
+    let args = &context.last().unwrap().args;
+    assert_no_assigned_vars(pool, args, psi)?;
+
+    // The anchor must only assign the quantified variables. Since we check below that each of them
+    // has an assignment, it's enough to check the number of arguments
+    rassert!(
+        args.len() == bindings.len(),
+        "expected the anchor to only assign the quantified variables"
+    );
 
     let substitution: HashMap<Rc<Term>, Rc<Term>> = args
+        .iter()
         .filter_map(AnchorArg::as_assign)
         .map(|(k, v)| {
             let var = Term::new_var(k, pool.sort(v));
@@ -399,9 +526,9 @@ fn generic_skolemization_rule(
 
     for (i, x) in bindings.iter().enumerate() {
         let x_term = pool.add(Term::from(x.clone()));
-        let t = substitution
-            .get(&x_term)
-            .ok_or_else(|| SubproofError::BindingIsNotInContext(x.0.clone()))?;
+        let Some(t) = substitution.get(&x_term) else {
+            return Err(CheckerError::BindingIsNotInContext(x.0.clone()));
+        };
 
         // To check that `t` is of the correct form, we construct the expected term and compare
         // them
