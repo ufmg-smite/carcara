@@ -1,0 +1,6 @@
+# Build context of wasm/Dockerfile (the repository root)
+.git
+target
+benchmarks
+benchmarks.zip
+wasm/dist

@@ -29,6 +29,11 @@ nom = "8.0.0"
 owo-colors = "4"
 tempfile = "3.27.0"
 
+# Only for the WebAssembly build (wasm/build.sh): link `rug` against a GMP compiled with emcc instead
+# of letting `gmp-mpfr-sys` build GMP itself. Native builds are not affected.
+[target.'cfg(target_os = "emscripten")'.dependencies]
+gmp-mpfr-sys = { version = "1.7", default-features = false, features = ["use-system-libs", "force-cross"] }
+
 [dev-dependencies]
 test-generator = { path = "test-generator" }
 rand = "0.10.2"

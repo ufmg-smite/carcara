@@ -29,3 +29,22 @@ jobs:
       run: rustup default 1.93 && rustup component add rustfmt
     - name: check formatting
       run: cargo fmt --version && cargo fmt --check
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: docker/setup-buildx-action@v3
+    - name: build and smoke test the WebAssembly build
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        file: wasm/Dockerfile
+        target: dist
+        outputs: type=local,dest=wasm/dist
+        cache-from: type=gha,scope=wasm
+        cache-to: type=gha,mode=max,scope=wasm
+    - uses: actions/upload-artifact@v4
+      with:
+        name: carcara-wasm
+        path: wasm/dist
+        if-no-files-found: error
