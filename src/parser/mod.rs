@@ -101,7 +101,8 @@ pub struct Config {
     strict: bool,
 
     /// If `true`, the parser will parse arguments to the `hole` rule, expecting them to be valid
-    /// terms.
+    /// terms. If `false`, the arguments are skipped without being parsed, except for a first
+    /// argument that is a string literal, which is kept as the only argument of the step.
     parse_hole_args: bool,
 
     /// If `true`, allow indexed operators (usually used like so: `((_ <op> <op_args>...)
@@ -969,10 +970,16 @@ impl<'p, 's> Parser<'p, 's> {
 
             // If the rule is `hole` and `--parse-hole-args` is not enabled, we want to allow any
             // invalid arguments, so we read the rest of the `:args` attribute without trying to
-            // parse anything
+            // parse anything. The exception is a first argument that is a string literal: solvers
+            // use it to say why the step is a hole (e.g. `"TRUST_THEORY_REWRITE"`), and a lone
+            // token cannot fail to parse, so it is kept as the only argument of the step
             if rule == "hole" && !self.config.parse_hole_args {
+                let marker = match &self.current_token {
+                    Token::String(marker) => Some(self.pool.add(Term::new_string(marker.clone()))),
+                    _ => None,
+                };
                 self.ignore_until_close_parens()?;
-                Vec::new()
+                marker.into_iter().collect()
             } else {
                 self.parse_sequence(Self::parse_term, true)?
             }

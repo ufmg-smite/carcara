@@ -66,6 +66,9 @@ use thiserror::Error;
 /// A type alias for a `Result` whose error type is a Carcara error.
 pub type CarcaraResult<T> = Result<T, Error>;
 
+/// Options for validating trusted theory-rewrite holes using RARE and egglog.
+pub use checker::RunEgglogOptions;
+
 /// An input to Carcara: an SMT-LIB problem instance, its associated Alethe proof, and an optional
 /// set of Rare rules.
 pub struct Input<'s> {

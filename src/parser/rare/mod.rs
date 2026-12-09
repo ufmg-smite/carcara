@@ -1,22 +1,26 @@
 use super::{Parser, ParserError, Reserved, Token};
-use crate::CarcaraResult;
-use crate::ast::{rare_rules::*, *};
+use crate::{
+    CarcaraResult,
+    ast::{rare_rules::*, *},
+};
+use indexmap::IndexMap;
 
 #[derive(Debug, Clone)]
 enum Body {
     Conclusion(Rc<Term>),
-    Premise(Vec<Rc<Term>>),
+    Premises(Vec<Rc<Term>>),
     Args(Vec<String>),
 }
 
-struct BodyDefinition<'a> {
-    args: &'a Vec<String>,
-    premises: &'a Vec<Rc<Term>>,
+#[derive(Default)]
+struct BodyDefinition {
+    args: Vec<String>,
+    premises: Vec<Rc<Term>>,
     conclusion: Option<Rc<Term>>,
 }
 
 impl<'p, 's> Parser<'p, 's> {
-    fn parse_rare_parameters(&mut self) -> CarcaraResult<(String, TypeParameter)> {
+    fn parse_rare_parameter(&mut self) -> CarcaraResult<(String, TypeParameter)> {
         self.expect_token(Token::OpenParen)?;
         let name = self.expect_symbol()?;
         let sort = self.parse_sort()?;
@@ -24,44 +28,40 @@ impl<'p, 's> Parser<'p, 's> {
         let attribute = if let Token::Keyword(_) = self.current_token {
             let attribute = self.expect_any_keyword()?;
             if attribute == "list" {
-                Ok(AttributeParameters::List)
+                AttributeParameters::List
             } else {
-                Err(self.err(
+                return Err(self.err(
                     ParserError::InvalidRareArgAttribute(attribute.to_owned()),
                     self.current_position,
-                ))
+                ));
             }
         } else {
-            Ok(AttributeParameters::None)
-        }?;
+            AttributeParameters::None
+        };
         self.expect_token(Token::CloseParen)?;
 
+        // A list parameter may occur where an individual element is expected, so its local
+        // binding retains the element sort. The `:list` attribute is kept in the rule metadata.
         self.declare_symbol(name, sort.clone());
 
         Ok((name.to_owned(), TypeParameter { sort, attribute }))
     }
 
-    fn parse_body(&mut self) -> CarcaraResult<Body> {
+    fn parse_rare_body(&mut self) -> CarcaraResult<Body> {
         match self.expect_any_keyword()? {
-            "conclusion" => {
-                let rewrite_term = self.parse_term()?;
-                Ok(Body::Conclusion(rewrite_term))
-            }
+            "conclusion" => Ok(Body::Conclusion(self.parse_term()?)),
             "args" => {
                 self.expect_token(Token::OpenParen)?;
-                let args = self.parse_sequence(|p| Ok(p.expect_symbol()?.to_owned()), false)?;
-                Ok(Body::Args(args))
+                Ok(Body::Args(self.parse_sequence(
+                    |p| Ok(p.expect_symbol()?.to_owned()),
+                    false,
+                )?))
             }
             "premises" => {
                 self.expect_token(Token::OpenParen)?;
-                let terms = self.parse_sequence(
-                    |parser| {
-                        let term = parser.parse_term()?;
-                        Ok(term)
-                    },
-                    false,
-                )?;
-                Ok(Body::Premise(terms))
+                Ok(Body::Premises(
+                    self.parse_sequence(Parser::parse_term, false)?,
+                ))
             }
             other => Err(self.err(
                 ParserError::InvalidRareRuleAttribute(other.to_owned()),
@@ -70,64 +70,87 @@ impl<'p, 's> Parser<'p, 's> {
         }
     }
 
-    fn parse_rule(&mut self) -> CarcaraResult<RuleDefinition> {
+    fn parse_rare_rule(&mut self) -> CarcaraResult<RuleDefinition> {
         self.expect_token(Token::OpenParen)?;
         self.expect_token(Token::ReservedWord(Reserved::DeclareRareRule))?;
         let name = self.expect_symbol()?.to_owned();
-        self.expect_token(Token::OpenParen)?;
-        let parameters = self.parse_sequence(Self::parse_rare_parameters, false)?;
 
-        let body_definitions = BodyDefinition {
-            args: &vec![],
-            premises: &vec![],
-            conclusion: None,
-        };
+        self.state.symbol_table.push_scope();
+        let result = (|| {
+            self.expect_token(Token::OpenParen)?;
+            let parameters = self.parse_sequence(Parser::parse_rare_parameter, false)?;
 
-        let body = self.parse_sequence(Self::parse_body, false)?;
-        let body = body.iter().fold(body_definitions, |mut body, x| {
-            match x {
-                Body::Conclusion(term) => body.conclusion = Some((*term).clone()),
-                Body::Premise(term) => body.premises = term,
-                Body::Args(args) => body.args = args,
+            let mut body = BodyDefinition::default();
+            for item in self.parse_sequence(Parser::parse_rare_body, false)? {
+                match item {
+                    Body::Conclusion(term) => body.conclusion = Some(term),
+                    Body::Premises(premises) => body.premises = premises,
+                    Body::Args(args) => body.args = args,
+                }
             }
-            body
-        });
 
-        if body.conclusion.is_none() {
-            return Err(self.err(
-                ParserError::UndefinedRareConclusion(name),
-                self.current_position,
-            ));
-        }
+            let conclusion = body.conclusion.ok_or_else(|| {
+                self.err(
+                    ParserError::UndefinedRareConclusion(name.clone()),
+                    self.current_position,
+                )
+            })?;
+            if !matches!(
+                conclusion.as_ref(),
+                Term::Op(Operator::Equals, args) if args.len() == 2
+            ) {
+                return Err(self.err(
+                    ParserError::InvalidRareConclusion(name.clone()),
+                    self.current_position,
+                ));
+            }
+            if body.premises.iter().any(|premise| {
+                !matches!(
+                    premise.as_ref(),
+                    Term::Op(Operator::Equals | Operator::Distinct, args) if args.len() == 2
+                )
+            }) {
+                return Err(self.err(
+                    ParserError::InvalidRarePremise(name.clone()),
+                    self.current_position,
+                ));
+            }
 
-        // Every argument must be one of the rule's parameters
-        let param_set: rapidhash::RapidHashSet<_> = parameters.iter().map(|(p, _)| p).collect();
-        if let Some(arg) = body.args.iter().find(|a| !param_set.contains(a)) {
-            return Err(self.err(
-                ParserError::UndefinedIden(arg.clone()),
-                self.current_position,
-            ));
-        }
+            let parameters: IndexMap<_, _> = parameters.into_iter().collect();
+            if let Some(argument) = body
+                .args
+                .iter()
+                .find(|argument| !parameters.contains_key(*argument))
+            {
+                return Err(self.err(
+                    ParserError::UndeclaredRareArgument(name.clone(), argument.clone()),
+                    self.current_position,
+                ));
+            }
 
-        Ok(RuleDefinition {
-            name,
-            parameters: parameters.iter().cloned().collect(),
-            arguments: body.args.clone(),
-            premises: body.premises.clone(),
-            conclusion: body.conclusion.unwrap(),
-        })
+            Ok(RuleDefinition {
+                name,
+                parameters,
+                arguments: body.args,
+                premises: body.premises,
+                conclusion,
+                is_elaborated: false,
+            })
+        })();
+        self.state.symbol_table.pop_scope();
+        result
     }
 
     pub(crate) fn parse_rare(&mut self) -> CarcaraResult<Rules> {
-        let mut rules = vec![];
+        let mut rules = Vec::new();
         while self.current_token != Token::Eof {
-            rules.push(self.parse_rule()?);
+            rules.push(self.parse_rare_rule()?);
         }
 
         Ok(RareStatements {
             rules: rules
-                .iter()
-                .map(|x| (x.name.clone(), (*x).clone()))
+                .into_iter()
+                .map(|rule| (rule.name.clone(), rule))
                 .collect(),
         })
     }

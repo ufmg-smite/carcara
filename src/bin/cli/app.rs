@@ -1,10 +1,10 @@
 use carcara::{
-    checker, elaborator,
+    RunEgglogOptions, checker, elaborator,
     external::{ExternalTool, SatTools},
     parser,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{error::Error, num::NonZero, path::PathBuf};
+use std::{error::Error, num::NonZero, path::PathBuf, time::Duration};
 
 const VERSION_STRING: &str = carcara_macros::version_string!();
 
@@ -207,6 +207,22 @@ pub struct CheckingOptions {
 
     #[clap(long, help_heading = "EXTERNAL TOOL OPTIONS")]
     pub sat_ref_checker: Option<ExternalTool>,
+
+    /// Validate `hole` steps marked as `TRUST_THEORY_REWRITE` using RARE and egglog.
+    #[clap(long)]
+    pub check_hole_rewrites: bool,
+
+    /// Print the egglog program generated for each checked hole rewrite.
+    #[clap(long, requires = "check_hole_rewrites")]
+    pub print_egglog: bool,
+
+    /// Keep running RARE egglog schedules until goals are saturated.
+    #[clap(long = "continuous-saturation", requires = "check_hole_rewrites")]
+    pub continuous_saturation: bool,
+
+    /// Cooperative time budget in milliseconds for each RARE hole rewrite.
+    #[clap(long, requires = "check_hole_rewrites", value_name = "MILLISECONDS")]
+    pub rare_check_timeout: Option<u64>,
 }
 
 #[derive(ValueEnum, Clone)]
@@ -490,6 +506,13 @@ impl IntoConfig for (CheckingOptions, ToolOptions) {
             .allowed_rules(c.allowed_rules.unwrap_or_default())
             .rule_checkers(c.rule_checkers.into_iter().collect())
             .sat_ref_config(sat_ref_config)
+            .check_hole_rewrites(c.check_hole_rewrites)
+            .hole_rewrite_options(RunEgglogOptions {
+                continuous_saturation: c.continuous_saturation,
+                timeout: c.rare_check_timeout.map(Duration::from_millis),
+                print_egglog: c.print_egglog,
+                ..RunEgglogOptions::default()
+            })
     }
 }
 
@@ -517,5 +540,18 @@ impl IntoConfig for (ElaborationOptions, ToolOptions) {
             .hole_solver(t.smt_solver.clone())
             .sat_ref_tools(t.into_config());
         (config, pipeline)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn test_cli_definition() {
+        // Among other things, this checks that every argument named in a `requires` exists. Clap
+        // only checks this in debug builds, where a wrong name panics when the command is built
+        Cli::command().debug_assert();
     }
 }
