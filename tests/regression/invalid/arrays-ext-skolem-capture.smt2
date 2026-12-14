@@ -1,0 +1,8 @@
+(set-logic AUFLIA)
+(declare-fun f (Int) (Array Int Int))
+(declare-const B (Array Int Int))
+(declare-const x Int)
+(assert (not (= (f x) B)))
+(assert (exists ((x Int)) (or (= (f x) B) (not (= (select (f x) x) (select B x))))))
+(assert (forall ((y Int)) (=> (or (= (f y) B) (not (= (select (f y) y) (select B y)))) (= (select (f x) y) (select B y)))))
+(check-sat)

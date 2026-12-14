@@ -94,6 +94,7 @@ fn ext() {
             (declare-fun A () (Array Int Int))
             (declare-fun B () (Array Int Int))
             (declare-fun C () (Array Int Int))
+            (declare-fun i () Int)
         ",
         "Simple working examples" {
             "(assume h1 (not (= A B)))
@@ -101,6 +102,29 @@ fn ext() {
                 (select A (choice ((x Int)) (or (= A B) (not (= (select A x) (select B x))))))
                 (select B (choice ((x Int)) (or (= A B) (not (= (select A x) (select B x))))))
             ))) :rule arrays_ext :premises (h1))": true,
+
+            "(assume h1 (not (= A B)))
+            (step t2 (cl (not (=
+                (select A (choice ((y Int)) (or (= A B) (not (= (select A y) (select B y))))))
+                (select B (choice ((y Int)) (or (= A B) (not (= (select A y) (select B y))))))
+            ))) :rule arrays_ext :premises (h1))": true,
+        }
+        "Bound variable can't capture a free variable of the arrays" {
+            "(assume h1 (not (= (store A i 0) B)))
+            (step t2 (cl (not (=
+                (select (store A i 0) (choice ((x Int))
+                    (or (= (store A i 0) B) (not (= (select (store A i 0) x) (select B x))))))
+                (select B (choice ((x Int))
+                    (or (= (store A i 0) B) (not (= (select (store A i 0) x) (select B x))))))
+            ))) :rule arrays_ext :premises (h1))": true,
+
+            "(assume h1 (not (= (store A i 0) B)))
+            (step t2 (cl (not (=
+                (select (store A i 0) (choice ((i Int))
+                    (or (= (store A i 0) B) (not (= (select (store A i 0) i) (select B i))))))
+                (select B (choice ((i Int))
+                    (or (= (store A i 0) B) (not (= (select (store A i 0) i) (select B i))))))
+            ))) :rule arrays_ext :premises (h1))": false,
         }
         "Arrays are not the same as in the premise" {
             "(assume h1 (not (= A B)))

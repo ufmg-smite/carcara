@@ -1,6 +1,6 @@
 use super::{
-    RuleArgs, RuleResult, assert_clause_len, assert_eq, assert_num_premises, assert_polyeq,
-    get_premise_term,
+    CheckerError, RuleArgs, RuleResult, assert_clause_len, assert_eq, assert_num_premises,
+    assert_polyeq, get_premise_term,
 };
 use crate::ast::{Binder, BindingList, Sort, Term, build_term, match_term_err};
 use crate::checker::error::err;
@@ -54,7 +54,7 @@ pub fn ext(
     assert_clause_len(conclusion, 1)?;
     let premise = get_premise_term(&premises[0])?;
     let (ap, bp) = match_term_err!((not (= a b)) = premise)?;
-    let (ac, _, bc) = match_term_err!((not (= (select ac k) (select bc k))) = &conclusion[0])?;
+    let (ac, k, bc) = match_term_err!((not (= (select ac k) (select bc k))) = &conclusion[0])?;
     // arrays the same in premise and conclusion
     assert_eq(ap, ac)?;
     assert_eq(bp, bc)?;
@@ -67,14 +67,30 @@ pub fn ext(
     let Sort::Array(index_sort, _) = pool.sort(ap).as_ref().clone() else {
         return err!("Could not get Array sort from term {ap}");
     };
-    let x = pool.add(Term::new_var("x", index_sort.clone()));
+
+    // We use the bound variable of the index in the conclusion. If it is free in one of the arrays,
+    // the choice term would capture it
+    let Term::Binder(Binder::Choice, bindings, _) = k.as_ref() else {
+        return Err(CheckerError::TermOfWrongForm("(choice ...)", k.clone()));
+    };
+    let [(name, _)] = bindings.0.as_slice() else {
+        unreachable!()
+    };
+    for t in [ap, bp] {
+        if pool.free_vars(t).iter().any(|v| v.as_var() == Some(name)) {
+            return err!(
+                "bound variable '{name}' of the index would capture the '{name}' in '{t}'"
+            );
+        }
+    }
+    let x = pool.add(Term::new_var(name, index_sort.clone()));
     let body = build_term!(pool, (or
         (= {ap.clone()} {bp.clone()})
         (not (= (select { ap.clone() } { x.clone() }) (select { bp.clone() } { x.clone() })))
     ));
     let choice = pool.add(Term::Binder(
         Binder::Choice,
-        BindingList(vec![("x".to_owned(), index_sort.clone())]),
+        BindingList(vec![(name.clone(), index_sort.clone())]),
         body,
     ));
 
