@@ -1,0 +1,7 @@
+(assume a (not (= (let ((x y) (y x)) (- x y)) 0)))
+(anchor :step t1 :args ((:= (x Int) y) (:= (y Int) x)))
+(step t1.t1 (cl (= (- x y) (- y y))) :rule refl)
+(step t1.t2 (cl (= (- y y) 0)) :rule minus_simplify)
+(step t1.t3 (cl (= (- x y) 0)) :rule trans :premises (t1.t1 t1.t2))
+(step t1 (cl (= (let ((x y) (y x)) (- x y)) 0)) :rule let)
+(step t2 (cl) :rule resolution :premises (a t1) :args ((= (let ((x y) (y x)) (- x y)) 0) false))

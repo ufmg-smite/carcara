@@ -1,0 +1,7 @@
+(assume a (not (= (let ((x (+ x 1))) x) 6)))
+(anchor :step t1 :args ((:= (x Int) 5) (:= (x Int) (+ x 1))))
+(step t1.t1 (cl (= x (+ 5 1))) :rule refl)
+(step t1.t2 (cl (= (+ 5 1) 6)) :rule sum_simplify)
+(step t1.t3 (cl (= x 6)) :rule trans :premises (t1.t1 t1.t2))
+(step t1 (cl (= (let ((x (+ x 1))) x) 6)) :rule let)
+(step t2 (cl) :rule resolution :premises (a t1) :args ((= (let ((x (+ x 1))) x) 6) false))

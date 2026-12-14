@@ -260,6 +260,23 @@ fn r#let() {
             (step t1.t1 (cl (= x x)) :rule hole)
             (step t1 (cl (= (let ((x 5)) x) x)) :rule let)": false,
         }
+        "Values can't mention variables assigned earlier in the anchor" {
+            "(anchor :step t1 :args ((:= (x Int) y) (:= (y Int) 0)))
+            (step t1.t1 (cl (= p q)) :rule hole)
+            (step t1 (cl (= (let ((x y) (y 0)) p) q)) :rule let)": true,
+
+            "(anchor :step t1 :args ((:= (x Int) x) (:= (y Int) x)))
+            (step t1.t1 (cl (= p q)) :rule hole)
+            (step t1 (cl (= (let ((x x) (y x)) p) q)) :rule let)": true,
+
+            "(anchor :step t1 :args ((:= (x Int) y) (:= (y Int) x)))
+            (step t1.t1 (cl (= p q)) :rule hole)
+            (step t1 (cl (= (let ((x y) (y x)) p) q)) :rule let)": false,
+
+            "(anchor :step t1 :args ((:= (x Int) 5) (:= (x Int) (+ x 1))))
+            (step t1.t1 (cl (= p q)) :rule hole)
+            (step t1 (cl (= (let ((x (+ x 1))) p) q)) :rule let)": false,
+        }
     }
 }
 

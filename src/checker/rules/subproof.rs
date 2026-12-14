@@ -199,14 +199,23 @@ pub fn r#let(
 
     // Since we are closing a subproof, we only care about the mappings that were introduced in it
     let args = &context.last().unwrap().args;
-    let mappings: IndexMap<Rc<Term>, Rc<Term>> = args
-        .iter()
-        .filter_map(|arg| {
-            let (name, value) = arg.as_assign()?;
-            let var = Term::new_var(name, pool.sort(value));
-            Some((pool.add(var), value.clone()))
-        })
-        .collect();
+    let mut mappings: IndexMap<Rc<Term>, Rc<Term>> = IndexMap::new();
+    for (name, value) in args.iter().filter_map(AnchorArg::as_assign) {
+        // The anchor applies its assignments in order, so in this value, a variable assigned by an
+        // earlier argument stands for its value. In the `let` term, all values refer to the outer
+        // variables
+        let free_vars = pool.free_vars(value);
+        if let Some((x, _)) = mappings
+            .iter()
+            .find(|&(x, v)| x != v && free_vars.contains(x))
+        {
+            return err!(
+                "value of '{name}' mentions '{x}', which an earlier argument of the anchor assigns"
+            );
+        }
+        let var = Term::new_var(name, pool.sort(value));
+        mappings.insert(pool.add(var), value.clone());
+    }
 
     let (let_term, u_prime) = match_term_err!((= l u) = &conclusion[0])?;
     let Term::Let(let_bindings, u) = let_term.as_ref() else {
