@@ -1,0 +1,299 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Non-standard extensions - Carcara Documentation</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="shortcut icon" href="../favicon.png">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="highlight-css" href="../highlight.css">
+        <link rel="stylesheet" id="tomorrow-night-css" href="../tomorrow-night.css">
+        <link rel="stylesheet" id="ayu-highlight-css" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "light";
+            const default_dark_theme = "ayu";
+            window.path_to_searchindex_js = "../searchindex.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Carcara Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/ufmg-smite/carcara" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <i class="fa fa-spinner fa-spin"></i>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="non-standard-extensions"><a class="header" href="#non-standard-extensions">Non-standard extensions</a></h1>
+<p>Besides the features and rules in the <a href="https://alethe-proofs.github.io/specification.pdf">Alethe
+specification</a>, Carcara implements a series of
+experimental extensions. Most of these were added either to</p>
+<ul>
+<li>extend compatibility with extensions that cvc5 uses,</li>
+<li>permissively handle quirks in how veriT or cvc5 produce proofs,</li>
+<li>keep backwards-compatibility with older versions of SMT-LIB,</li>
+<li>or help research projects that use the format.</li>
+</ul>
+<h2 id="syntax-and-term-language"><a class="header" href="#syntax-and-term-language">Syntax and term language</a></h2>
+<ul>
+<li><code>lambda</code> terms and function (<code>-&gt;</code>) sorts.</li>
+<li>Unary <code>and</code>/<code>or</code>/<code>xor</code> (disabled by the <code>-s</code>/<code>--strict-parsing</code> flag).</li>
+<li>Old anchor argument syntax, that is <code>(:= x t)</code> without a sort hint for <code>x</code> (disabled by the
+<code>-s</code>/<code>--strict-parsing</code> flag).</li>
+<li>Mixing <code>Int</code> and <code>Real</code> sorts
+<ul>
+<li>Generally allowed with the <code>--allow-int-real-subtyping</code> flag.</li>
+<li>The <code>&lt;</code>, <code>&gt;</code>, <code>&lt;=</code> and <code>&gt;=</code> operators always accept mixed arguments, even without the flag.</li>
+</ul>
+</li>
+<li>An <code>assume</code> command after a <code>step</code> command in the top level is allowed with a warning.</li>
+<li>A leading <code>unsat</code> is implicitly removed when parsing a proof file.</li>
+<li>If the <code>--allow-higher-order-indexed-ops</code> flag is passed, indexed operators can be used with
+“higher-order” syntax, namely <code>(&lt;op&gt; &lt;op_args&gt;... &lt;args&gt;...)</code>.</li>
+<li>If the <code>--allow-legacy-tester-syntax</code> flag is passed, the old (SMT-LIB versions &lt; 2.6) syntax for
+datatype testers is allowed, namely <code>is-cons</code> instead of <code>(_ is cons)</code>.</li>
+</ul>
+<h2 id="operators-and-sorts-from-cvc5s-smt-lib-extensions"><a class="header" href="#operators-and-sorts-from-cvc5s-smt-lib-extensions">Operators and sorts from cvc5’s SMT-LIB extensions</a></h2>
+<ul>
+<li>Sets and relations:
+<ul>
+<li><code>Set</code>, <code>Relation</code>, and <code>Tuple</code> sorts</li>
+<li><code>set.*</code>, <code>rel.*</code>, and <code>tuple</code> operators</li>
+</ul>
+</li>
+<li>Transcendental numbers operators: <code>real.pi</code>, <code>exp</code>, <code>sin</code>, etc</li>
+<li>Integer operators: <code>int.pow2</code>, <code>int.log2</code>, and <code>int.ispow2</code></li>
+<li>String operators: <code>str.indexof_re</code>, <code>str.rev</code>, <code>str.to_lower</code>, <code>str.to_upper</code>, and <code>str.update</code></li>
+<li>Bit-vector if-then-else operator, <code>bvite</code></li>
+</ul>
+<h2 id="other-operators-not-in-the-specification"><a class="header" href="#other-operators-not-in-the-specification">Other operators not in the specification</a></h2>
+<p><code>@pbbterm</code> and <code>@int_of</code></p>
+<h2 id="rules-not-in-the-specification"><a class="header" href="#rules-not-in-the-specification">Rules not in the specification</a></h2>
+<h3 id="arrays"><a class="header" href="#arrays">Arrays</a></h3>
+<p><code>arrays_ext</code>, <code>arrays_idx</code>, <code>arrays_row</code>, <code>arrays_row_contra</code></p>
+<h3 id="strings-and-regular-expressions"><a class="header" href="#strings-and-regular-expressions">Strings and regular expressions</a></h3>
+<p><code>concat_eq</code>, <code>concat_unify</code>, <code>concat_conflict</code>, <code>concat_csplit_prefix</code>, <code>concat_csplit_suffix</code>,
+<code>concat_split_prefix</code>, <code>concat_split_suffix</code>, <code>concat_lprop_prefix</code>, <code>concat_lprop_suffix</code>,
+<code>concat_cprop_prefix</code>, <code>concat_cprop_suffix</code>, <code>string_decompose</code>, <code>string_length_non_empty</code>,
+<code>string_length_pos</code>, <code>re_inter</code>, <code>re_kleene_star_unfold_pos</code>, <code>re_concat_unfold_pos</code>,
+<code>re_unfold_neg</code>, <code>re_unfold_neg_concat_fixed_prefix</code>, <code>re_unfold_neg_concat_fixed_suffix</code></p>
+<h3 id="pseudo-boolean-blasting-and-cutting-planes"><a class="header" href="#pseudo-boolean-blasting-and-cutting-planes">Pseudo-boolean blasting and cutting planes</a></h3>
+<p><code>pbblast_bveq</code>, <code>pbblast_bvult</code>, <code>pbblast_bvugt</code>, <code>pbblast_bvuge</code>, <code>pbblast_bvule</code>, <code>pbblast_bvslt</code>,
+<code>pbblast_bvsgt</code>, <code>pbblast_bvsge</code>, <code>pbblast_bvsle</code>, <code>pbblast_pbbvar</code>, <code>pbblast_pbbconst</code>,
+<code>pbblast_bvxor</code>, <code>pbblast_bvand</code>, <code>pbblast_bvxor_ith_bit</code>, <code>pbblast_bvand_ith_bit</code>, <code>cp_addition</code>,
+<code>cp_multiplication</code>, <code>cp_division</code>, <code>cp_saturation</code>, <code>cp_literal</code>, <code>cp_normalize</code></p>
+<h3 id="cvc5-specific-rules"><a class="header" href="#cvc5-specific-rules">cvc5 specific rules</a></h3>
+<p>Bit-blasting: <code>bitblast_ashr</code>, <code>bitblast_comp</code>, <code>bitblast_const</code>, <code>bitblast_lshr</code>,
+<code>bitblast_shl</code>, <code>bitblast_udiv</code>, <code>bitblast_urem</code>, <code>bitblast_var</code>, <code>bv_bitwise_slicing</code></p>
+<p>Arithmetic: <code>la_mult_sign</code>, <code>la_mult_abs_comparison</code>, <code>div_intro</code>, <code>to_int_intro</code>, <code>log2_intro</code>,
+<code>poly_simp</code>, <code>poly_simp_rel</code></p>
+<p>Others: <code>eq_mp</code>, <code>evaluate</code>, <code>beta_equiv</code>, <code>ho_cong</code></p>
+<h3 id="other-experimental-rules"><a class="header" href="#other-experimental-rules">Other experimental rules</a></h3>
+<p><code>bounded_farkas</code>, <code>mod_simplify</code></p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../etc/diff.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../contributing.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../etc/diff.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../contributing.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

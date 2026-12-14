@@ -179,13 +179,15 @@
                 <div id="content" class="content">
                     <main>
                         <h1 id="checking-rare-rewrites"><a class="header" href="#checking-rare-rewrites">Checking Rare rewrites</a></h1>
-<p>SMT solvers can produce proofs that may depend on rare rules. In general, rare rules have the following format:</p>
+<p>SMT solvers can produce proofs that may depend on rare rules. In general, rare rules have the
+following format:</p>
 <pre><code>(declare-rare-rule bool-implies-de-morgan ((x1 Bool) (y1 Bool))
   :args (x1 y1)
   :conclusion (= (not (=&gt; x1 y1)) (and x1 (not y1)))
 )
 </code></pre>
-<p>First, we have a set of arguments and a conclusion. We can substitute the arguments into the conclusion. The substitution can be any first-order term available in the Alethe context.</p>
+<p>First, we have a set of arguments and a conclusion. We can substitute the arguments into the
+conclusion. The substitution can be any first-order term available in the Alethe context.</p>
 <pre><code>(step st191.t1 
   (cl (= (not (=&gt; (not (member$ ?v0 ?v1)) (= ?v0 ?v2)))
          (and (not (member$ ?v0 ?v1)) (not (= ?v0 ?v2)))))
@@ -193,22 +195,24 @@
   :args ("bool-implies-de-morgan" (not (member$ ?v0 ?v1)) (= ?v0 ?v2)))
 </code></pre>
 <p>Arguments can also be polymorphic:</p>
-<pre><code class="language-lisp">(declare-rare-rule eq-refl ((@T0 Type) (t1 @T0))
+<pre><code>(declare-rare-rule eq-refl ((@T0 Type) (t1 @T0))
   :args (t1)
   :premises ()
   :conclusion (= (= t1 t1) true))
 </code></pre>
-<p>We use <code>@Type</code> to denote an argument that is a polymorphic type. Polymorphic arguments are not passed in the <code>:args</code> field of the step statement:</p>
-<pre><code class="language-lisp">(step t264
+<p>We use <code>(@&lt;name&gt; Type)</code> to denote an argument that is a polymorphic type. Polymorphic arguments are
+not passed in the <code>:args</code> field of the step statement:</p>
+<pre><code>(step t264
   (cl (= (= (op e3 e3) (op e3 e3)) true))
   :rule rare_rewrite
   :args ("eq-refl" (op e3 e3)))
 </code></pre>
 <h2 id="flags"><a class="header" href="#flags">Flags</a></h2>
 <p>We use the <code>--rare-file</code> flag to pass the rare file, for example:</p>
-<pre><code class="language-bash">carcara check your_file.smt2.alethe your_file.smt2 --rare-file your_rare_file.rare
+<pre><code>carcara check your_file.smt2.alethe your_file.smt2 --rare-file your_rare_file.rare
 </code></pre>
-<p>Note that Carcara will only be able to check your proofs if every rewrite rule mentioned in the Alethe file is also present in your rare file.</p>
+<p>Note that Carcara will only be able to check your proofs if every rewrite rule mentioned in the
+Alethe file is also present in your rare file.</p>
 
                     </main>
 
@@ -218,7 +222,7 @@
                                 <i class="fa fa-angle-left"></i>
                             </a>
 
-                            <a rel="next prefetch" href="../elaboration.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../checking/external.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <i class="fa fa-angle-right"></i>
                             </a>
 
@@ -232,7 +236,7 @@
                         <i class="fa fa-angle-left"></i>
                     </a>
 
-                    <a rel="next prefetch" href="../elaboration.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../checking/external.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <i class="fa fa-angle-right"></i>
                     </a>
             </nav>

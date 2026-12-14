@@ -190,7 +190,7 @@ the following proof:</p>
 (step t3 (cl b a c d) :rule weakening :premises (t2))
 </code></pre>
 <p>Here, step <code>t2</code> will be eliminated, such that step <code>t3</code> uses <code>t1</code> directly as its premise. However,
-simply changing the premise clause of step <code>t4</code> would make it invalid<sup class="footnote-reference" id="fr-1-1"><a href="#footnote-1">1</a></sup>. To avoid this, Carcara
+simply changing the premise clause of step <code>t3</code> would make it invalid<sup class="footnote-reference" id="fr-1-1"><a href="#footnote-1">1</a></sup>. To avoid this, Carcara
 must also recompute the conclusion of <code>t3</code>, resulting in the following proof:</p>
 <pre><code>(step t1 (cl a b c) :rule hole)
 (step t3 (cl a b c d) :rule weakening :premises (t1))

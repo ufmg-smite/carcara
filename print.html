@@ -239,7 +239,7 @@ will be reported as <code>holey</code>.</p>
 <p>Carcara does not check steps that use the <code>lia_generic</code> rule. This is an extremely coarse-grained
 rule from the Alethe format, and is in general NP-hard to check. If you need to validate proofs
 that contain this rule, you can use Carcara’s proof elaboration to call an external tool that can
-elaborate these steps into a series of easier-to-check steps. For more details, see <a href="elaboration.html">the proof
+elaborate these steps into a series of easier-to-check steps. For more details, see <a href="elaboration/hole.html">the proof
 elaboration chapter</a>.</p>
 <h2 id="parallel-checking"><a class="header" href="#parallel-checking">Parallel checking</a></h2>
 <p>Using the <code>--num-threads</code>/<code>-u</code> option, you can control how many concurrent threads Carcara will use
@@ -249,13 +249,15 @@ subproof are checked together, as a single unit). Each worker uses its own priva
 that shares the parsed terms with the other workers, so no synchronization is needed between them.
 Note that proof parsing, which is oftentimes a bottleneck in Carcara, will still be sequential.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="checking-rare-rewrites"><a class="header" href="#checking-rare-rewrites">Checking Rare rewrites</a></h1>
-<p>SMT solvers can produce proofs that may depend on rare rules. In general, rare rules have the following format:</p>
+<p>SMT solvers can produce proofs that may depend on rare rules. In general, rare rules have the
+following format:</p>
 <pre><code>(declare-rare-rule bool-implies-de-morgan ((x1 Bool) (y1 Bool))
   :args (x1 y1)
   :conclusion (= (not (=&gt; x1 y1)) (and x1 (not y1)))
 )
 </code></pre>
-<p>First, we have a set of arguments and a conclusion. We can substitute the arguments into the conclusion. The substitution can be any first-order term available in the Alethe context.</p>
+<p>First, we have a set of arguments and a conclusion. We can substitute the arguments into the
+conclusion. The substitution can be any first-order term available in the Alethe context.</p>
 <pre><code>(step st191.t1 
   (cl (= (not (=&gt; (not (member$ ?v0 ?v1)) (= ?v0 ?v2)))
          (and (not (member$ ?v0 ?v1)) (not (= ?v0 ?v2)))))
@@ -263,22 +265,65 @@ Note that proof parsing, which is oftentimes a bottleneck in Carcara, will still
   :args ("bool-implies-de-morgan" (not (member$ ?v0 ?v1)) (= ?v0 ?v2)))
 </code></pre>
 <p>Arguments can also be polymorphic:</p>
-<pre><code class="language-lisp">(declare-rare-rule eq-refl ((@T0 Type) (t1 @T0))
+<pre><code>(declare-rare-rule eq-refl ((@T0 Type) (t1 @T0))
   :args (t1)
   :premises ()
   :conclusion (= (= t1 t1) true))
 </code></pre>
-<p>We use <code>@Type</code> to denote an argument that is a polymorphic type. Polymorphic arguments are not passed in the <code>:args</code> field of the step statement:</p>
-<pre><code class="language-lisp">(step t264
+<p>We use <code>(@&lt;name&gt; Type)</code> to denote an argument that is a polymorphic type. Polymorphic arguments are
+not passed in the <code>:args</code> field of the step statement:</p>
+<pre><code>(step t264
   (cl (= (= (op e3 e3) (op e3 e3)) true))
   :rule rare_rewrite
   :args ("eq-refl" (op e3 e3)))
 </code></pre>
 <h2 id="flags"><a class="header" href="#flags">Flags</a></h2>
 <p>We use the <code>--rare-file</code> flag to pass the rare file, for example:</p>
-<pre><code class="language-bash">carcara check your_file.smt2.alethe your_file.smt2 --rare-file your_rare_file.rare
+<pre><code>carcara check your_file.smt2.alethe your_file.smt2 --rare-file your_rare_file.rare
 </code></pre>
-<p>Note that Carcara will only be able to check your proofs if every rewrite rule mentioned in the Alethe file is also present in your rare file.</p>
+<p>Note that Carcara will only be able to check your proofs if every rewrite rule mentioned in the
+Alethe file is also present in your rare file.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="using-external-checking-tools"><a class="header" href="#using-external-checking-tools">Using external checking tools</a></h1>
+<p>To support checking of non-standard rules, Carcara is able to call into external tools, delegating
+the checking of specific rules.</p>
+<p>To do this, use the <code>-x &lt;rule&gt;=&lt;checker&gt;</code> option, which takes a rule name and an external checking
+tool as a value. To check multiple rules this way, you may use the <code>-x</code> option multiple times.
+If you need to pass options to the checking tool, you must surround the <code>-x</code> value in quotes. For
+example:</p>
+<pre><code class="language-bash">carcara check proof.alethe problem.smt2 \
+    -x cong=check-cong.sh \
+    -x "discombobulate=discombobulator.py --fast"
+</code></pre>
+<p>This will check every <code>cong</code> step using the <code>check-cong.sh</code> script, and every step of the
+(non-standard) <code>discombobulate</code> rule by calling <code>discombobulator.py --fast</code>.</p>
+<h2 id="format"><a class="header" href="#format">Format</a></h2>
+<p>Carcara will send, to the stdin of the checker process, the step’s conclusion, arguments, and
+premises, in the following format:</p>
+<pre><code>&lt;conclusion&gt;
+&lt;arguments&gt;
+(
+&lt;premises&gt;
+)
+</code></pre>
+<p>where <code>&lt;conclusion&gt;</code> and <code>&lt;arguments&gt;</code> are parenthesised lists of terms separated by spaces,
+and <code>&lt;premises&gt;</code> is a sequence of such lists, each representing the conclusion of one of the step’s
+premises.</p>
+<h3 id="example"><a class="header" href="#example">Example</a></h3>
+<p>Say we use an external checker to check step <code>t2</code> in the following proof:</p>
+<pre><code>(step t0 (cl p1 p2) :rule hole)
+(step t1 (cl p3 p4) :rule hole)
+(step t2 (cl c1 c2 c3) :rule discombobulate :premises (t0 t1) :args (a1 a2))
+</code></pre>
+<p>Carcara will send the following to the external checker’s stdin:</p>
+<pre><code>(c1 c2 c3)
+(a1 a2)
+(
+(p1 p2)
+(p3 p4)
+)
+</code></pre>
+<p>If the checker returns a successful exit code and outputs <code>true</code> to stdout, <code>t2</code> will be considered
+valid.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="proof-elaboration"><a class="header" href="#proof-elaboration">Proof elaboration</a></h1>
 <p>Besides checking a proof, Carcara is also capable of <em>proof elaboration</em>. You can elaborate a proof
 file using the <code>elaborate</code> command:</p>
@@ -294,14 +339,13 @@ This takes a series of <em>elaboration passes</em>, and will apply them in the g
 elaboration passes are:</p>
 <ul>
 <li><a href="./elaboration/polyeq.html"><code>polyeq</code></a></li>
-<li><a href=""><code>lia-generic</code></a></li>
+<li><a href="./elaboration/hole.html"><code>hole</code></a></li>
 <li><a href="./elaboration/local.html"><code>local</code></a></li>
 <li><a href="./elaboration/uncrowding.html"><code>uncrowd</code></a></li>
 <li><a href="./elaboration/reordering.html"><code>reordering</code></a></li>
-<li><a href=""><code>hole</code></a></li>
 </ul>
 <p>By default, Carcara will attempt to apply all of these in the listed order.</p>
-<h3 id="example"><a class="header" href="#example">Example</a></h3>
+<h3 id="example-1"><a class="header" href="#example-1">Example</a></h3>
 <p>The following command will elaborate the given proof file with the <code>uncrowd</code> and <code>polyeq</code>
 elaboration passes, in that order:</p>
 <pre><code>carcara elaborate example.smt2.alethe --pipeline uncrowd polyeq
@@ -337,6 +381,91 @@ rules affected by this elaboration pass are:</p>
 <li><code>distinct_elim</code></li>
 <li><code>bfun_elim</code></li>
 </ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="hole-elaboration"><a class="header" href="#hole-elaboration">Hole elaboration</a></h1>
+<p>Some steps are too coarse-grained for Carcara to check, and are instead considered holes in the
+proof:</p>
+<ul>
+<li><code>lia_generic</code> steps, which are NP-hard to check (see <a href="elaboration/../checking.html#the-lia_generic-rule">the checking
+chapter</a>)</li>
+<li><code>all_simplify</code> steps, which cvc5 uses for rewrites that it doesn’t justify further</li>
+<li><code>rare_rewrite</code> steps, when you don’t have the Rare rules they use (see <a href="elaboration/../checking/rare.html">Checking Rare
+rewrites</a>)</li>
+</ul>
+<p>The <code>hole</code> elaboration pass attempts to elaborate away these steps, by replacing them with proofs
+produced by an external SMT solver. To enable it, pass the solver command and arguments with the
+<code>--smt-solver</code> option:</p>
+<pre><code class="language-bash">carcara elaborate example.smt2.alethe example.smt2 \
+    --smt-solver "cvc5 --proof-format-mode=alethe"
+</code></pre>
+<p>If <code>--smt-solver</code> isn’t given, the pass does nothing, even if included in the elaboration pipeline.</p>
+<h2 id="how-the-elaboration-works"><a class="header" href="#how-the-elaboration-works">How the elaboration works</a></h2>
+<p>For a step that concludes <code>(cl l1 ... ln)</code>, Carcara will construct an SMT-LIB problem that encodes
+the negation of the conclusion, that is:</p>
+<pre><code>(assert (not l1))
+...
+(assert (not ln))
+</code></pre>
+<p>Then, it will send this problem to the given solver, expecting an <code>unsat</code> result. If the solver is
+able to refute the problem and produce an Alethe proof, this proof will be inserted in place of the
+original step, as a subproof.</p>
+<h3 id="example-2"><a class="header" href="#example-2">Example</a></h3>
+<p>Consider this SMT-LIB problem:</p>
+<pre><code>(set-logic QF_LIA)
+(declare-const x Int)
+(assert (&lt; x 0))
+(assert (&gt; x 0))
+</code></pre>
+<p>and this Alethe proof:</p>
+<pre><code>(assume h1 (&lt; x 0))
+(assume h2 (&gt; x 0))
+(step t1 (cl (not (&lt; x 0)) (not (&gt; x 0))) :rule lia_generic)
+(step t2 (cl) :rule resolution :premises (t1 h1 h2))
+</code></pre>
+<p>Step <code>t1</code> uses the <code>lia_generic</code> rule, so, if the <code>hole</code> elaboration pass is enabled, Carcara will
+try to elaborate this step. To do so, Carcara will construct the following problem, and send it to
+the configured solver:</p>
+<pre><code>(set-option :produce-proofs true)
+(set-logic QF_LIA)
+(declare-fun x () Int)
+(assert (not (not (&lt; x 0))))
+(assert (not (not (&gt; x 0))))
+(check-sat)
+(get-proof)
+(exit)
+</code></pre>
+<p>Suppose the solver answers with:</p>
+<pre><code>unsat
+(assume a0 (not (not (&lt; x 0))))
+(assume a1 (not (not (&gt; x 0))))
+(step t1 (cl (not (&lt; x 0)) (not (&gt; x 0))) :rule la_generic :args (1 1))
+(step t2 (cl) :rule resolution :premises (t1 a0 a1))
+</code></pre>
+<p>Then, this proof will be inserted into the original proof in place of step <code>t1</code>, resulting in the
+following final proof:</p>
+<pre><code>(assume h1 (&lt; x 0))
+(assume h2 (&gt; x 0))
+(anchor :step t1.t1)
+(assume t1.t1.a0 (not (not (&lt; x 0))))
+(assume t1.t1.a1 (not (not (&gt; x 0))))
+(step t1.t1.t1 (cl (not (&lt; x 0)) (not (&gt; x 0))) :rule la_generic :args (1 1))
+(step t1.t1.t2 (cl) :rule resolution :premises (t1.t1.t1 t1.t1.a0 t1.t1.a1))
+(step t1.t1 (cl (not (not (not (&lt; x 0)))) (not (not (not (&gt; x 0)))) false)
+    :rule subproof :discharge (t1.t1.a0 t1.t1.a1))
+(step t1.t2 (cl (not (not (not (not (&lt; x 0))))) (not (&lt; x 0))) :rule not_not)
+(step t1.t3 (cl (not (not (not (not (&gt; x 0))))) (not (&gt; x 0))) :rule not_not)
+(step t1.t4 (cl (not false)) :rule false)
+(step t1 (cl (not (&lt; x 0)) (not (&gt; x 0)))
+    :rule resolution :premises (t1.t1 t1.t2 t1.t3 t1.t4))
+(step t2 (cl) :rule resolution :premises (t1 h1 h2))
+</code></pre>
+<p>Now, the proof returned by the solver became the subproof <code>t1.t1</code>. Steps <code>t1.t2</code> to <code>t1.t5</code> were
+added to transform this subproof’s conclusion into the conclusion of the original step, such that
+<code>t1</code>’s conclusion is unchanged.</p>
+<h2 id="choosing-a-solver"><a class="header" href="#choosing-a-solver">Choosing a solver</a></h2>
+<p>Any solver that reads SMT-LIB from its standard input and can print Alethe proofs can be used, such
+as cvc5 or veriT. Carcara splits the <code>--smt-solver</code> value on whitespace, so the command can include
+options for the solver. When parsing the proof returned by the solver, Carcara will enable the
+<code>--expand-let-bindings</code> and <code>--allow-int-real-subtyping</code> options.</p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="local-elaboration"><a class="header" href="#local-elaboration">“Local” elaboration</a></h1>
 <p>Carcara has a number of small elaboration procedures for specific rules, that simplify steps in some
 small local way. These are grouped in the <code>local</code> elaboration pass. The rules affected by this are:</p>
@@ -344,6 +473,7 @@ small local way. These are grouped in the <code>local</code> elaboration pass. T
 <li><code>eq_transitive</code></li>
 <li><code>trans</code></li>
 <li><code>eq_congruent</code></li>
+<li><code>eq_congruent_pred</code></li>
 <li><code>cong</code></li>
 <li><code>resolution</code></li>
 <li><code>eq_mp</code></li>
@@ -474,7 +604,7 @@ the following proof:</p>
 (step t3 (cl b a c d) :rule weakening :premises (t2))
 </code></pre>
 <p>Here, step <code>t2</code> will be eliminated, such that step <code>t3</code> uses <code>t1</code> directly as its premise. However,
-simply changing the premise clause of step <code>t4</code> would make it invalid<sup class="footnote-reference" id="fr-1-1"><a href="#footnote-1">1</a></sup>. To avoid this, Carcara
+simply changing the premise clause of step <code>t3</code> would make it invalid<sup class="footnote-reference" id="fr-1-1"><a href="#footnote-1">1</a></sup>. To avoid this, Carcara
 must also recompute the conclusion of <code>t3</code>, resulting in the following proof:</p>
 <pre><code>(step t1 (cl a b c) :rule hole)
 (step t3 (cl a b c d) :rule weakening :premises (t1))
@@ -512,7 +642,7 @@ its transitive premises. Besides the usual arguments for parsing and printing th
 command also takes a <code>--from</code> argument which gives the step id from which to slice, and an optional
 <code>--max-distance</code>/<code>-d</code> argument, that specifies how many layers of transitive premises the slice
 should include.</p>
-<h2 id="example-1"><a class="header" href="#example-1">Example</a></h2>
+<h2 id="example-3"><a class="header" href="#example-3">Example</a></h2>
 <p>Consider the following Alethe proof:</p>
 <pre><code>(assume a0 a)
 (step t0 (cl a b) :rule hole :premises (a0))
@@ -548,7 +678,7 @@ results in the slice:</p>
 <p>A few things of note:</p>
 <ul>
 <li>Since we did not pass <code>--max-distance</code>/<code>-d</code>, the slice only included the direct premises of
-<code>t3.t2</code>, and no transitive premises. For example, <code>t0</code>, which is a transitive premise of <code>t3.t2</code> via
+<code>t3.t0</code>, and no transitive premises. For example, <code>t0</code>, which is a transitive premise of <code>t3.t0</code> via
 <code>t1</code>, was not included.</li>
 <li>To keep any context that might be introduced in an <code>anchor</code>, the slice included all <code>anchor</code>s
 surrounding the sliced step (in this case, <code>(anchor :step t3)</code>).</li>
@@ -556,6 +686,92 @@ surrounding the sliced step (in this case, <code>(anchor :step t3)</code>).</li>
 concludes the subproof, as well as the previous step (<code>t3.t2</code>) which is implicitly referenced by
 <code>t3</code>.</li>
 </ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="term-diff"><a class="header" href="#term-diff">Term diff</a></h1>
+<p>Often, Carcara will determine that a proof is invalid because two terms that were supposed to be
+equal weren’t. These errors can be very hard to debug, especially if the terms are large and their
+difference is subtle. To help in that, Carcara is able to produce a <em>diff</em> whenever it encounters a
+term equality error, via the <code>--diff</code> flag, accepted by the <code>check</code> and <code>elaborate</code> commands.</p>
+<p>You can also produce a term diff by calling the <code>carcara diff &lt;problem&gt; &lt;terms&gt;</code> command directly.
+It takes an SMT-LIB problem file and a file containing two SMT-LIB/Alethe terms, and produces the
+diff between the terms. See <code>carcara diff --help</code> for more details.</p>
+<h2 id="example-4"><a class="header" href="#example-4">Example</a></h2>
+<p>The diff between the terms <code>(and (= 0 1) false)</code> and <code>(and (= 1 0) false (not true))</code> is displayed as:</p>
+<pre><code class="language-diff"> (and
+   (=
+-    0
+     1
++    0
+   )
+   false
++  (not true)
+ )
+</code></pre>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="non-standard-extensions"><a class="header" href="#non-standard-extensions">Non-standard extensions</a></h1>
+<p>Besides the features and rules in the <a href="https://alethe-proofs.github.io/specification.pdf">Alethe
+specification</a>, Carcara implements a series of
+experimental extensions. Most of these were added either to</p>
+<ul>
+<li>extend compatibility with extensions that cvc5 uses,</li>
+<li>permissively handle quirks in how veriT or cvc5 produce proofs,</li>
+<li>keep backwards-compatibility with older versions of SMT-LIB,</li>
+<li>or help research projects that use the format.</li>
+</ul>
+<h2 id="syntax-and-term-language"><a class="header" href="#syntax-and-term-language">Syntax and term language</a></h2>
+<ul>
+<li><code>lambda</code> terms and function (<code>-&gt;</code>) sorts.</li>
+<li>Unary <code>and</code>/<code>or</code>/<code>xor</code> (disabled by the <code>-s</code>/<code>--strict-parsing</code> flag).</li>
+<li>Old anchor argument syntax, that is <code>(:= x t)</code> without a sort hint for <code>x</code> (disabled by the
+<code>-s</code>/<code>--strict-parsing</code> flag).</li>
+<li>Mixing <code>Int</code> and <code>Real</code> sorts
+<ul>
+<li>Generally allowed with the <code>--allow-int-real-subtyping</code> flag.</li>
+<li>The <code>&lt;</code>, <code>&gt;</code>, <code>&lt;=</code> and <code>&gt;=</code> operators always accept mixed arguments, even without the flag.</li>
+</ul>
+</li>
+<li>An <code>assume</code> command after a <code>step</code> command in the top level is allowed with a warning.</li>
+<li>A leading <code>unsat</code> is implicitly removed when parsing a proof file.</li>
+<li>If the <code>--allow-higher-order-indexed-ops</code> flag is passed, indexed operators can be used with
+“higher-order” syntax, namely <code>(&lt;op&gt; &lt;op_args&gt;... &lt;args&gt;...)</code>.</li>
+<li>If the <code>--allow-legacy-tester-syntax</code> flag is passed, the old (SMT-LIB versions &lt; 2.6) syntax for
+datatype testers is allowed, namely <code>is-cons</code> instead of <code>(_ is cons)</code>.</li>
+</ul>
+<h2 id="operators-and-sorts-from-cvc5s-smt-lib-extensions"><a class="header" href="#operators-and-sorts-from-cvc5s-smt-lib-extensions">Operators and sorts from cvc5’s SMT-LIB extensions</a></h2>
+<ul>
+<li>Sets and relations:
+<ul>
+<li><code>Set</code>, <code>Relation</code>, and <code>Tuple</code> sorts</li>
+<li><code>set.*</code>, <code>rel.*</code>, and <code>tuple</code> operators</li>
+</ul>
+</li>
+<li>Transcendental numbers operators: <code>real.pi</code>, <code>exp</code>, <code>sin</code>, etc</li>
+<li>Integer operators: <code>int.pow2</code>, <code>int.log2</code>, and <code>int.ispow2</code></li>
+<li>String operators: <code>str.indexof_re</code>, <code>str.rev</code>, <code>str.to_lower</code>, <code>str.to_upper</code>, and <code>str.update</code></li>
+<li>Bit-vector if-then-else operator, <code>bvite</code></li>
+</ul>
+<h2 id="other-operators-not-in-the-specification"><a class="header" href="#other-operators-not-in-the-specification">Other operators not in the specification</a></h2>
+<p><code>@pbbterm</code> and <code>@int_of</code></p>
+<h2 id="rules-not-in-the-specification"><a class="header" href="#rules-not-in-the-specification">Rules not in the specification</a></h2>
+<h3 id="arrays"><a class="header" href="#arrays">Arrays</a></h3>
+<p><code>arrays_ext</code>, <code>arrays_idx</code>, <code>arrays_row</code>, <code>arrays_row_contra</code></p>
+<h3 id="strings-and-regular-expressions"><a class="header" href="#strings-and-regular-expressions">Strings and regular expressions</a></h3>
+<p><code>concat_eq</code>, <code>concat_unify</code>, <code>concat_conflict</code>, <code>concat_csplit_prefix</code>, <code>concat_csplit_suffix</code>,
+<code>concat_split_prefix</code>, <code>concat_split_suffix</code>, <code>concat_lprop_prefix</code>, <code>concat_lprop_suffix</code>,
+<code>concat_cprop_prefix</code>, <code>concat_cprop_suffix</code>, <code>string_decompose</code>, <code>string_length_non_empty</code>,
+<code>string_length_pos</code>, <code>re_inter</code>, <code>re_kleene_star_unfold_pos</code>, <code>re_concat_unfold_pos</code>,
+<code>re_unfold_neg</code>, <code>re_unfold_neg_concat_fixed_prefix</code>, <code>re_unfold_neg_concat_fixed_suffix</code></p>
+<h3 id="pseudo-boolean-blasting-and-cutting-planes"><a class="header" href="#pseudo-boolean-blasting-and-cutting-planes">Pseudo-boolean blasting and cutting planes</a></h3>
+<p><code>pbblast_bveq</code>, <code>pbblast_bvult</code>, <code>pbblast_bvugt</code>, <code>pbblast_bvuge</code>, <code>pbblast_bvule</code>, <code>pbblast_bvslt</code>,
+<code>pbblast_bvsgt</code>, <code>pbblast_bvsge</code>, <code>pbblast_bvsle</code>, <code>pbblast_pbbvar</code>, <code>pbblast_pbbconst</code>,
+<code>pbblast_bvxor</code>, <code>pbblast_bvand</code>, <code>pbblast_bvxor_ith_bit</code>, <code>pbblast_bvand_ith_bit</code>, <code>cp_addition</code>,
+<code>cp_multiplication</code>, <code>cp_division</code>, <code>cp_saturation</code>, <code>cp_literal</code>, <code>cp_normalize</code></p>
+<h3 id="cvc5-specific-rules"><a class="header" href="#cvc5-specific-rules">cvc5 specific rules</a></h3>
+<p>Bit-blasting: <code>bitblast_ashr</code>, <code>bitblast_comp</code>, <code>bitblast_const</code>, <code>bitblast_lshr</code>,
+<code>bitblast_shl</code>, <code>bitblast_udiv</code>, <code>bitblast_urem</code>, <code>bitblast_var</code>, <code>bv_bitwise_slicing</code></p>
+<p>Arithmetic: <code>la_mult_sign</code>, <code>la_mult_abs_comparison</code>, <code>div_intro</code>, <code>to_int_intro</code>, <code>log2_intro</code>,
+<code>poly_simp</code>, <code>poly_simp_rel</code></p>
+<p>Others: <code>eq_mp</code>, <code>evaluate</code>, <code>beta_equiv</code>, <code>ho_cong</code></p>
+<h3 id="other-experimental-rules"><a class="header" href="#other-experimental-rules">Other experimental rules</a></h3>
+<p><code>bounded_farkas</code>, <code>mod_simplify</code></p>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="contributing"><a class="header" href="#contributing">Contributing</a></h1>
 <p>While Carcara is actively maintained by the folks at the SMITE research group at Universidade
 Federal de Minas Gerais (UFMG), we gladly welcome external contributions.</p>
