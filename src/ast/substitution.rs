@@ -62,6 +62,11 @@ pub struct Substitution {
 }
 
 impl Substitution {
+    /// Returns an iterator over the mappings of the substitution.
+    pub fn iter(&self) -> impl Iterator<Item = (&Rc<Term>, &Rc<Term>)> {
+        self.map.iter() // TODO: the order of this is not deterministic; we should use `IndexMap`
+    }
+
     /// Constructs an empty substitution.
     pub fn empty() -> Self {
         Self {

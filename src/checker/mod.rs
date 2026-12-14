@@ -447,6 +447,9 @@ impl<'c> Checker<'c> {
         // for the purposes of the context, the last command in a subproof is at current depth -1
         let context_depth = iter.depth() - usize::from(previous_command.is_some());
         check_outbound_capture(self.pool, &mut self.context, &premises, context_depth)?;
+        if previous_command.is_some() {
+            check_anchor_capture(self.pool, &mut self.context)?;
+        }
 
         check_non_idempotent_context(
             self.pool,
@@ -515,6 +518,44 @@ fn check_outbound_capture(
                     p.id
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+/// Checks that the variables fixed by the innermost anchor don't occur in the values of the outer
+/// contexts' substitution. Inside the anchor, such a variable would capture the occurrence in the
+/// value: for example, with `z := y` in an outer context, an anchor that fixes a new `y` would make
+/// `z` stand for the new `y`.
+fn check_anchor_capture(pool: &mut Pool, context: &mut ContextStack) -> RuleResult {
+    use crate::ast::AnchorArg;
+
+    let fixed: Vec<_> = context
+        .last()
+        .unwrap()
+        .args
+        .iter()
+        .filter_map(|arg| match arg {
+            AnchorArg::Variable(var) => Some(pool.add(var.clone().into())),
+            AnchorArg::Assign(..) => None,
+        })
+        .collect();
+    if fixed.is_empty() {
+        return Ok(());
+    }
+    let Some(outer) = context.previous_substitution(pool) else {
+        return Ok(());
+    };
+    for (x, value) in outer.iter() {
+        if x == value {
+            continue;
+        }
+        let free_vars = pool.free_vars(value);
+        if let Some(y) = fixed.iter().find(|&y| free_vars.contains(y)) {
+            return err!(
+                "variable '{y}' fixed by the anchor captures the '{y}' in the value of '{x}' in an \
+                outer context"
+            );
         }
     }
     Ok(())

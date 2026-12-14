@@ -132,6 +132,14 @@ impl ContextStack {
         }
     }
 
+    /// Returns the cumulative substitution of all contexts in the stack except for the top one, or
+    /// `None` if the stack has fewer than two contexts.
+    pub fn previous_substitution(&mut self, pool: &mut Pool) -> Option<&Substitution> {
+        let index = self.len().checked_sub(2)?;
+        self.catch_up_cumulative(pool, index);
+        self.stack[index].cumulative_substitution.as_ref()
+    }
+
     /// Apply the immediately previous context to a term.
     ///
     /// This applies the cumulative substitution of all contexts in the stack, except for the top one.

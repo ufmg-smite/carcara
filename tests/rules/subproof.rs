@@ -327,6 +327,19 @@ fn bind_let() {
             (step t1.t1 (cl (= x y)) :rule hole)
             (step t1 (cl (= (let ((a 0)) x) (let ((a 0)) y))) :rule bind_let)": false,
         }
+        "Fixed variables can't capture variables from the outer context" {
+            "(anchor :step t1 :args ((:= (z Int) y)))
+            (anchor :step t1.t1 :args ((a Int)))
+            (step t1.t1.t1 (cl (= z y)) :rule hole)
+            (step t1.t1 (cl (= (let ((a 0)) z) (let ((a 0)) y))) :rule bind_let)
+            (step t1 (cl (= (let ((z y)) (let ((a 0)) z)) (let ((a 0)) y))) :rule let)": true,
+
+            "(anchor :step t1 :args ((:= (z Int) y)))
+            (anchor :step t1.t1 :args ((y Int)))
+            (step t1.t1.t1 (cl (= z y)) :rule hole)
+            (step t1.t1 (cl (= (let ((y 0)) z) (let ((y 0)) y))) :rule bind_let)
+            (step t1 (cl (= (let ((z y)) (let ((y 0)) z)) (let ((y 0)) y))) :rule let)": false,
+        }
     }
 }
 
@@ -493,6 +506,31 @@ fn onepoint() {
                 (forall ((x Int) (y Int)) (=> (and (= x y) (= y x)) (P x)))
                 (=> (and (= t t) (= t t)) (P t))
             )) :rule onepoint)": false,
+        }
+        "Fixed variables can't capture variables from the outer context" {
+            "(anchor :step t1 :args ((:= (w Int) u)))
+            (anchor :step t1.t1 :args ((y Int) (:= (x Int) t)))
+            (step t1.t1.t1 (cl (= (=> (= x t) (= y w)) (=> (= t t) (= y u)))) :rule hole)
+            (step t1.t1 (cl (=
+                (forall ((x Int) (y Int)) (=> (= x t) (= y w)))
+                (forall ((y Int)) (=> (= t t) (= y u)))
+            )) :rule onepoint)
+            (step t1 (cl (=
+                (let ((w u)) (forall ((x Int) (y Int)) (=> (= x t) (= y w))))
+                (forall ((y Int)) (=> (= t t) (= y u)))
+            )) :rule let)": true,
+
+            "(anchor :step t1 :args ((:= (w Int) v)))
+            (anchor :step t1.t1 :args ((v Int) (:= (x Int) t)))
+            (step t1.t1.t1 (cl (= (=> (= x t) (= v w)) (=> (= t t) (= v v)))) :rule hole)
+            (step t1.t1 (cl (=
+                (forall ((x Int) (v Int)) (=> (= x t) (= v w)))
+                (forall ((v Int)) (=> (= t t) (= v v)))
+            )) :rule onepoint)
+            (step t1 (cl (=
+                (let ((w v)) (forall ((x Int) (v Int)) (=> (= x t) (= v w))))
+                (forall ((v Int)) (=> (= t t) (= v v)))
+            )) :rule let)": false,
         }
     }
 }
