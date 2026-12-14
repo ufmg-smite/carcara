@@ -190,6 +190,7 @@ pub fn r#let(
         premises,
         pool,
         previous_command,
+        polyeq_time,
         ..
     }: RuleArgs,
 ) -> RuleResult {
@@ -258,6 +259,15 @@ pub fn r#let(
         rassert!(
             (a, b) == (s, t) || (a, b) == (t, s),
             "premise '(= {a} {b})' doesn't justify substitution of '{s}' for '{t}'",
+        );
+
+        // The context applies the outer substitution to `s`, but the premise justifies `s` as it
+        // is, so the outer substitution can't change it. Applying it may rename bound variables,
+        // so we compare modulo alpha-equivalence
+        let applied = context.apply_previous(pool, s);
+        rassert!(
+            alpha_equiv(&applied, s, polyeq_time),
+            "value '{s}' is changed by the outer context, so the premise doesn't justify it",
         );
     }
     Ok(())

@@ -1,0 +1,8 @@
+(set-logic UF)
+(declare-sort U 0)
+(declare-fun f (U) U)
+(declare-fun p (U) Bool)
+(declare-const x U)
+(declare-const a U)
+(assert (let ((z (f x))) (forall ((x U)) (let ((w z)) (p w)))))
+(assert (not (p (f a))))

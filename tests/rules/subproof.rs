@@ -277,6 +277,34 @@ fn r#let() {
             (step t1.t1 (cl (= p q)) :rule hole)
             (step t1 (cl (= (let ((x (+ x 1))) p) q)) :rule let)": false,
         }
+        "Values justified by a premise must be unchanged by the outer context" {
+            "(anchor :step t1 :args ((:= (x Int) y)))
+            (step t1.t1 (cl (= i y)) :rule hole)
+            (anchor :step t1.t2 :args ((:= (a Int) y)))
+            (step t1.t2.t1 (cl (= p q)) :rule hole)
+            (step t1.t2 (cl (= (let ((a i)) p) q)) :rule let :premises (t1.t1))
+            (step t1 (cl (= (let ((x y)) (let ((a i)) p)) q)) :rule let)": true,
+
+            "(anchor :step t1 :args ((:= (x Int) y)))
+            (step t1.t1 (cl (= i x)) :rule hole)
+            (anchor :step t1.t2 :args ((:= (a Int) x)))
+            (step t1.t2.t1 (cl (= p q)) :rule hole)
+            (step t1.t2 (cl (= (let ((a i)) p) q)) :rule let :premises (t1.t1))
+            (step t1 (cl (= (let ((x y)) (let ((a i)) p)) q)) :rule let)": false,
+        }
+        "The outer context may rename bound variables in values justified by a premise" {
+            "(anchor :step t1 :args ((:= (z Int) x)))
+            (step t1.t1 (cl (=
+                (exists ((x Int)) (= x i))
+                (exists ((x Int)) (and (= x i) true))
+            )) :rule hole)
+            (anchor :step t1.t2 :args ((:= (a Bool) (exists ((x Int)) (and (= x i) true)))))
+            (step t1.t2.t1 (cl (= a p)) :rule hole)
+            (step t1.t2 (cl (= (let ((a (exists ((x Int)) (= x i)))) a) p))
+                :rule let :premises (t1.t1))
+            (step t1 (cl (= (let ((z x)) (let ((a (exists ((x Int)) (= x i)))) a)) p))
+                :rule let)": true,
+        }
     }
 }
 
