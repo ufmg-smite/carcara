@@ -1,0 +1,7 @@
+(assume a0 (not (= (let ((y (f y))) (exists ((y U)) (q y))) (q (choice ((y U)) (q y))))))
+(anchor :step t1 :args ((:= (y U) (f y))))
+(anchor :step t1.t1 :args ((:= (y U) (choice ((y U)) (q y)))))
+(step t1.t1.t1 (cl (= (q y) (q (choice ((y U)) (q y))))) :rule refl)
+(step t1.t1 (cl (= (exists ((y U)) (q y)) (q (choice ((y U)) (q y))))) :rule sko_ex)
+(step t1 (cl (= (let ((y (f y))) (exists ((y U)) (q y))) (q (choice ((y U)) (q y))))) :rule let)
+(step t2 (cl) :rule resolution :premises (a0 t1))

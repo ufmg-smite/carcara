@@ -1,0 +1,7 @@
+(set-logic UF)
+(declare-sort U 0)
+(declare-fun f (U) U)
+(declare-fun q (U) Bool)
+(declare-const y U)
+(assert (not (= (let ((y (f y))) (exists ((y U)) (q y))) (q (choice ((y U)) (q (f y)))))))
+(check-sat)

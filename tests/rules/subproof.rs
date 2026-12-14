@@ -586,6 +586,8 @@ fn sko_ex() {
         definitions = "
             (declare-fun p (Int) Bool)
             (declare-fun q (Int) Bool)
+            (declare-const a Int)
+            (declare-const b Int)
         ",
         "Simple working examples" {
             "(anchor :step t1 :args ((:= (x Int) (choice ((x Int)) (p x)))))
@@ -623,6 +625,54 @@ fn sko_ex() {
             (step t1.t1 (cl (= (p x) (p (choice ((x Int)) (p x))))) :rule hole)
             (step t1 (cl (= (exists ((x Int)) (p x)) (p (choice ((x Int)) (p x)))))
                 :rule sko_ex)": false,
+        }
+        "The outer context can't act on the quantified variables" {
+            "(anchor :step t1 :args ((:= (x Int) 0)))
+            (anchor :step t1.t1 :args ((:= (x Int) (choice ((x Int)) (p x)))))
+            (step t1.t1.t1 (cl (= (p x) (p (choice ((x Int)) (p x))))) :rule hole)
+            (step t1.t1 (cl (= (exists ((x Int)) (p x)) (p (choice ((x Int)) (p x)))))
+                :rule sko_ex)
+            (step t1 (cl (=
+                (let ((x 0)) (exists ((x Int)) (p x)))
+                (p (choice ((x Int)) (p x)))
+            )) :rule let)": true,
+
+            "(anchor :step t1 :args ((:= (x Int) 0)))
+            (anchor :step t1.t1 :args ((:= (x Int) (choice ((x Int)) (p 0)))))
+            (step t1.t1.t1 (cl (= (p x) (p (choice ((x Int)) (p 0))))) :rule hole)
+            (step t1.t1 (cl (= (exists ((x Int)) (p x)) (p (choice ((x Int)) (p 0)))))
+                :rule sko_ex)
+            (step t1 (cl (=
+                (let ((x 0)) (exists ((x Int)) (p x)))
+                (p (choice ((x Int)) (p 0)))
+            )) :rule let)": false,
+        }
+        "The outer context may rename the quantified variables" {
+            "(anchor :step t1 :args ((:= (z Int) a)))
+            (anchor :step t1.t1 :args ((:= (a Int) (choice ((a Int)) (p a)))))
+            (step t1.t1.t1 (cl (= (p a) (p (choice ((a Int)) (p a))))) :rule hole)
+            (step t1.t1 (cl (= (exists ((a Int)) (p a)) (p (choice ((a Int)) (p a)))))
+                :rule sko_ex)
+            (step t1 (cl (=
+                (let ((z a)) (exists ((a Int)) (p a)))
+                (p (choice ((a Int)) (p a)))
+            )) :rule let)": true,
+        }
+        "Skolem terms must be unchanged by the outer context" {
+            "(anchor :step t1 :args ((:= (z Int) b)))
+            (anchor :step t1.t1 :args ((:= (x Int) (choice ((x Int)) (p (+ x b))))))
+            (step t1.t1.t1 (cl (= (p (+ x z)) (q 0))) :rule hole)
+            (step t1.t1 (cl (= (exists ((x Int)) (p (+ x z))) (q 0))) :rule sko_ex)
+            (step t1 (cl (= (let ((z b)) (exists ((x Int)) (p (+ x z)))) (q 0))) :rule let)": true,
+
+            "(anchor :step t1 :args ((:= (z Int) b) (:= (b Int) 0)))
+            (anchor :step t1.t1 :args ((:= (x Int) (choice ((x Int)) (p (+ x b))))))
+            (step t1.t1.t1 (cl (= (p (+ x z)) (q 0))) :rule hole)
+            (step t1.t1 (cl (= (exists ((x Int)) (p (+ x z))) (q 0))) :rule sko_ex)
+            (step t1 (cl (=
+                (let ((z b) (b 0)) (exists ((x Int)) (p (+ x z))))
+                (q 0)
+            )) :rule let)": false,
         }
     }
 }

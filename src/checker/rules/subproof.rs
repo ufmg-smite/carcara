@@ -560,10 +560,12 @@ fn generic_skolemization_rule(
     assert_eq(previous_equality.0, phi)?;
     assert_eq(previous_equality.1, psi)?;
 
-    let mut current_phi = phi.clone();
-    if context.len() >= 2 {
-        current_phi = context.apply_previous(pool, &current_phi);
-    }
+    // Apply the outer context to the whole quantified term, so the binder protects the quantified
+    // variables. To avoid a capture, this may rename them, so the expected skolem terms must use
+    // the new names
+    let applied = context.apply_previous(pool, left);
+    let (_, renamed_bindings, applied_phi) = applied.as_quant_err()?;
+    let mut current_phi = applied_phi.clone();
 
     let args = &context.last().unwrap().args;
     assert_no_assigned_vars(pool, args, psi)?;
@@ -584,7 +586,7 @@ fn generic_skolemization_rule(
         })
         .collect();
 
-    for (i, x) in bindings.iter().enumerate() {
+    for (i, (x, renamed_x)) in bindings.iter().zip(renamed_bindings.iter()).enumerate() {
         let x_term = pool.add(Term::from(x.clone()));
         let Some(t) = substitution.get(&x_term) else {
             return Err(CheckerError::BindingIsNotInContext(x.0.clone()));
@@ -600,7 +602,7 @@ fn generic_skolemization_rule(
             if i < bindings.len() - 1 {
                 inner = pool.add(Term::Binder(
                     rule_type,
-                    BindingList(bindings.0[i + 1..].to_vec()),
+                    BindingList(renamed_bindings.0[i + 1..].to_vec()),
                     inner,
                 ));
             }
@@ -609,15 +611,25 @@ fn generic_skolemization_rule(
             if rule_type == Binder::Forall {
                 inner = build_term!(pool, (not { inner }));
             }
-            let binding_list = BindingList(vec![x.clone()]);
+            let binding_list = BindingList(vec![renamed_x.clone()]);
             pool.add(Term::Binder(Binder::Choice, binding_list, inner))
         };
         if !alpha_equiv(t, &expected, polyeq_time) {
             return Err(EqualityError::ExpectedEqual(t.clone(), expected).into());
         }
 
+        // The context applies the outer substitution to `t`, which already has it applied, so it
+        // can't change `t` again. Applying it may rename bound variables, so we compare modulo
+        // alpha-equivalence
+        let applied = context.apply_previous(pool, t);
+        rassert!(
+            alpha_equiv(&applied, t, polyeq_time),
+            "skolem term '{t}' is changed by the outer context",
+        );
+
         // For every binding we skolemize, we must apply another substitution to phi
-        let mut s = Substitution::single(pool, x_term, t.clone())?;
+        let renamed_x = pool.add(Term::from(renamed_x.clone()));
+        let mut s = Substitution::single(pool, renamed_x, t.clone())?;
         current_phi = s.apply(pool, &current_phi);
     }
     Ok(())
