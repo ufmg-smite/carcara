@@ -260,6 +260,29 @@ struct ParserState<'s> {
     legacy_testers: RapidHashMap<&'s str, Rc<Sort>>,
 }
 
+impl ParserState<'_> {
+    /// Returns `true` if `symbol` is bound by an enclosing binder, instead of being declared
+    /// globally.
+    fn is_bound(&self, symbol: &str) -> bool {
+        let found = self.symbol_table.get_with_depth(&HashCache::new(symbol));
+        found.is_some_and(|(depth, _)| depth > 0)
+    }
+
+    /// Returns a free variable of the definition `def`, other than its parameters, that is bound
+    /// by an enclosing binder. Expanding the definition here would capture it.
+    fn find_capture(&self, pool: &mut Pool, def: &FunctionDef) -> Option<String> {
+        // Outside of binders, no variable is bound
+        if self.symbol_table.height() == 1 {
+            return None;
+        }
+        let is_param = |var: &str| def.params.iter().any(|(param, _)| *param == var);
+        (pool.free_vars(&def.body).iter())
+            .filter_map(|var| var.as_var())
+            .find(|var| !is_param(var) && self.is_bound(var))
+            .map(str::to_owned)
+    }
+}
+
 /// A parser for the Alethe proof format.
 pub struct Parser<'p, 's> {
     pool: &'p mut Pool,
@@ -1282,7 +1305,16 @@ impl<'p, 's> Parser<'p, 's> {
             (Token::String(s), _) => Term::new_string(s),
             (Token::Symbol(s), pos) => {
                 // Check to see if there is a nullary function defined with this name
-                return if let Some(func) = self.state.function_defs.get(s) {
+                return if let Some(func) = self.state.function_defs.get(s)
+                    && !(self.problem.is_some() && self.state.is_bound(s))
+                {
+                    if self.problem.is_some()
+                        && let Some(var) = self.state.find_capture(self.pool, func)
+                    {
+                        return Err(
+                            self.err(ParserError::CaptureInExpansion(s.to_owned(), var), pos)
+                        );
+                    }
                     func.apply(self.pool, Vec::new())
                         .map_err(|err| self.err(err, pos))
                 } else if let Ok(op) = Operator::from_str(s)
@@ -1541,11 +1573,21 @@ impl<'p, 's> Parser<'p, 's> {
                     }
                 }
             }
-            Token::Symbol(s) if self.state.function_defs.contains_key(s) => {
+            // In the problem, a variable bound by an enclosing binder shadows a defined function
+            Token::Symbol(s)
+                if self.state.function_defs.contains_key(s)
+                    && !(self.problem.is_some() && self.state.is_bound(s)) =>
+            {
                 let head_pos = self.current_position;
                 let func_name = self.expect_symbol()?;
                 let args = self.parse_sequence(Self::parse_term, true)?;
                 let func = &self.state.function_defs[&func_name];
+                if self.problem.is_some()
+                    && let Some(var) = self.state.find_capture(self.pool, func)
+                {
+                    let error = ParserError::CaptureInExpansion(func_name.to_owned(), var);
+                    return Err(self.err(error, head_pos));
+                }
 
                 func.apply(self.pool, args)
                     .map_err(|err| self.err(err, head_pos))

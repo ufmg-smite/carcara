@@ -441,6 +441,55 @@ fn test_annotated_terms() {
 }
 
 #[test]
+fn test_names_and_binders_in_problem() {
+    fn parse_problem_err(input: &str) -> Error {
+        let mut pool = Pool::new();
+        Parser::new(&mut pool, TEST_CONFIG, input.into())
+            .and_then(|mut p| p.parse_problem())
+            .expect_err("expected error")
+    }
+
+    // Expanding a name or a defined function can't capture one of its free variables
+    for definition in [
+        "(assert (= (! (f x) :named n) 0))",
+        "(define-fun n () Int (f x))",
+    ] {
+        let problem = format!(
+            "(declare-fun f (Int) Int)
+            (declare-fun x () Int)
+            {definition}
+            (assert (forall ((x Int)) (= n 0)))"
+        );
+        assert!(matches!(
+            parse_problem_err(&problem),
+            Error::Parser(ParserError::CaptureInExpansion(..), _, _),
+        ));
+    }
+
+    let mut p = Pool::new();
+
+    // Expanding is fine if the definition doesn't mention the bound variable
+    let problem = parse_problem(
+        &mut p,
+        "(declare-fun f (Int) Int)
+        (declare-fun x () Int)
+        (assert (= (! (f x) :named n) 0))
+        (assert (forall ((y Int)) (= n y)))",
+    );
+    assert_eq!(problem.premises.len(), 2);
+
+    // A bound variable shadows a name
+    let problem = parse_problem(
+        &mut p,
+        "(declare-const a Int)
+        (assert (! (> a 0) :named q))
+        (assert (exists ((q Bool)) (not q)))",
+    );
+    let expected = parse_term(&mut p, "(exists ((q Bool)) (not q))");
+    assert!(problem.premises.contains(&expected));
+}
+
+#[test]
 fn test_declare_fun() {
     let mut p = Pool::new();
 

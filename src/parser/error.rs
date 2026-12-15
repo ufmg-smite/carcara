@@ -108,6 +108,11 @@ pub enum ParserError {
     #[error("'{0}' is a built-in sort, and can't be user-declared")]
     RedeclaredBuiltinSort(String),
 
+    /// In the problem, expanding a name or defined function would make a binder capture one of the
+    /// free variables of its definition.
+    #[error("expanding '{0}' here would capture '{1}', which is bound by an enclosing binder")]
+    CaptureInExpansion(String, String),
+
     /// The parser encountered a step id that was not defined.
     #[error("step id '{0}' is not defined")]
     UndefinedStepId(String),
