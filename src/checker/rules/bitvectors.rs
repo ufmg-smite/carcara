@@ -489,10 +489,8 @@ pub fn extract(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
     let mut index = left_j;
 
     if let Some((Operator::BvBbTerm, args)) = left_x.as_op() {
-        let mut index = index.to_usize().unwrap();
-        for arg in right {
+        for (index, arg) in (index.to_usize().unwrap()..).zip(right) {
             assert_eq(&args[index], arg)?;
-            index += 1;
         }
         return Ok(());
     }

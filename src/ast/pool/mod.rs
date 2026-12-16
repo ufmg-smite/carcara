@@ -490,7 +490,7 @@ impl Pool {
                         let term = self.add(bound_var.clone().into());
                         res_vars.swap_remove(&term);
                     }
-                    vars.extend(res_vars.into_iter());
+                    vars.extend(res_vars);
                 }
                 vars
             }

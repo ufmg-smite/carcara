@@ -24,7 +24,7 @@ fn normalize_ranges(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
         return ranges;
     }
 
-    ranges.sort_by(|a, b| a.0.cmp(&b.0));
+    ranges.sort_by_key(|r| r.0);
 
     let mut result = vec![ranges[0]];
 

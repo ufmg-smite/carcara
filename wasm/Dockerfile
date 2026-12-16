@@ -8,8 +8,8 @@ FROM emscripten/emsdk:6.0.8 AS build
 
 ARG GMP_VERSION=6.3.0
 ARG GMP_SHA256=a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898
-# Matches rust-toolchain.toml (1.93), pinned to its latest patch release
-ARG RUST_VERSION=1.93.1
+# Matches rust-toolchain.toml (1.95), pinned to its latest patch release
+ARG RUST_VERSION=1.95.0
 ARG RUSTUP_VERSION=1.28.2
 ARG RUSTUP_SHA256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c
 ARG PROFILE=release-lto

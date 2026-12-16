@@ -8,7 +8,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - name: setup
-      run: rustup default 1.93 && rustup component add clippy
+      run: rustup default 1.95 && rustup component add clippy
     - name: lint
       run: cargo clippy --version && cargo clippy --all-targets --all-features --tests --no-deps -- -D warnings
     - name: build
@@ -18,7 +18,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - name: setup
-      run: rustup default 1.93
+      run: rustup default 1.95
     - name: test
       run: cargo --version && cargo test --release
   format:
@@ -26,7 +26,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - name: setup
-      run: rustup default 1.93 && rustup component add rustfmt
+      run: rustup default 1.95 && rustup component add rustfmt
     - name: check formatting
       run: cargo fmt --version && cargo fmt --check
   wasm:
