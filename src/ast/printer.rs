@@ -406,34 +406,24 @@ impl Print for Rc<Term> {
 impl Print for Term {
     fn print(&self, f: &mut fmt::Formatter, p: &mut Printer) -> fmt::Result {
         match self {
-            Term::Const(c) => {
-                if p.options.smt_lib_strict {
-                    if let Constant::Integer(i) = c {
-                        if i.is_negative() {
-                            write!(f, "(- {})", i.clone().abs())
-                        } else {
-                            write!(f, "{}", i)
-                        }
-                    } else if let Constant::Real(r) = c {
-                        if r.is_negative() {
-                            write!(f, "(- ")?;
-                        }
-                        if r.is_integer() {
-                            write!(f, "{}.0", r.clone().abs())?;
-                        } else {
-                            write!(f, "(/ {}.0 {}.0)", r.numer().clone().abs(), r.denom())?;
-                        }
-                        if r.is_negative() {
-                            write!(f, ")")?;
-                        }
-                        Ok(())
-                    } else {
-                        write!(f, "{}", c)
-                    }
-                } else {
-                    write!(f, "{}", c)
-                }
+            Term::Const(Constant::Integer(i)) if p.options.smt_lib_strict && i.is_negative() => {
+                write!(f, "(- {})", i.clone().abs())
             }
+            Term::Const(Constant::Real(r)) if p.options.smt_lib_strict => {
+                if r.is_negative() {
+                    write!(f, "(- ")?;
+                }
+                if r.is_integer() {
+                    write!(f, "{}.0", r.clone().abs())?;
+                } else {
+                    write!(f, "(/ {}.0 {}.0)", r.numer().clone().abs(), r.denom())?;
+                }
+                if r.is_negative() {
+                    write!(f, ")")?;
+                }
+                Ok(())
+            }
+            Term::Const(c) => write!(f, "{}", c),
             Term::Var(name, _) => write!(f, "{}", quote_symbol(name)),
             Term::App(func, args) => p.s_expr(f, func, args),
             Term::Op(op, args) => {

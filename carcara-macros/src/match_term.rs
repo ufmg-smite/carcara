@@ -459,12 +459,10 @@ fn gen_match(pat: &Pat, var: &TokenStream2, inner: TokenStream2, ctr: &mut usize
             }
 
             quote! {
-                if let crate::ast::Term::Op(#variant, #args_vec) = (&(#var) as &crate::ast::Term) {
-                    if let [#(#arg_idents),*] = #args_vec.as_slice() {
-                        #body
-                    } else {
-                        None
-                    }
+                if let crate::ast::Term::Op(#variant, #args_vec) = (&(#var) as &crate::ast::Term)
+                    && let [#(#arg_idents),*] = #args_vec.as_slice()
+                {
+                    #body
                 } else {
                     None
                 }
@@ -500,11 +498,13 @@ fn gen_match(pat: &Pat, var: &TokenStream2, inner: TokenStream2, ctr: &mut usize
                         op: #variant,
                         op_args: #op_args_vec,
                         args: #args_vec,
-                    } = (&(#var) as &crate::ast::Term) {
-                        if let [#(#op_arg_idents),*] = #op_args_vec.as_slice() {
-                            #body
-                        } else { None }
-                    } else { None }
+                    } = (&(#var) as &crate::ast::Term)
+                        && let [#(#op_arg_idents),*] = #op_args_vec.as_slice()
+                    {
+                        #body
+                    } else {
+                        None
+                    }
                 };
             }
 
@@ -534,13 +534,14 @@ fn gen_match(pat: &Pat, var: &TokenStream2, inner: TokenStream2, ctr: &mut usize
                     op: #variant,
                     op_args: #op_args_vec,
                     args: #args_vec,
-                } = (&(#var) as &crate::ast::Term) {
-                    if let [#(#op_arg_idents),*] = #op_args_vec.as_slice() {
-                        if let [#(#arg_idents),*] = #args_vec.as_slice() {
-                            #body
-                        } else { None }
-                    } else { None }
-                } else { None }
+                } = (&(#var) as &crate::ast::Term)
+                    && let [#(#op_arg_idents),*] = #op_args_vec.as_slice()
+                    && let [#(#arg_idents),*] = #args_vec.as_slice()
+                {
+                    #body
+                } else {
+                    None
+                }
             }
         }
         // Rename destructured field to 'inner_pat' to avoid shadowing the

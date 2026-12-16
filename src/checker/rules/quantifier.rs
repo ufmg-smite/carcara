@@ -160,23 +160,21 @@ fn negation_normal_form(
         let quant = if polarity { quant } else { !quant };
         let inner = negation_normal_form(pool, inner, polarity, cache);
         pool.add(Term::Binder(quant, bindings.clone(), inner))
-    } else {
-        match match_term!((= p q) = term) {
-            Some((left, right)) if pool.sort(left).as_ref() == &Sort::Bool => {
-                let a = negation_normal_form(pool, left, !polarity, cache);
-                let b = negation_normal_form(pool, right, polarity, cache);
-                let c = negation_normal_form(pool, right, !polarity, cache);
-                let d = negation_normal_form(pool, left, polarity, cache);
-                match polarity {
-                    true => build_term!(pool, (and (or {a} {b}) (or {c} {d}))),
-                    false => build_term!(pool, (or (and {a} {b}) (and {c} {d}))),
-                }
-            }
-            _ => match polarity {
-                true => term.clone(),
-                false => build_term!(pool, (not {term.clone()})),
-            },
+    } else if let Some((left, right)) = match_term!((= p q) = term)
+        && pool.sort(left).as_ref() == &Sort::Bool
+    {
+        let a = negation_normal_form(pool, left, !polarity, cache);
+        let b = negation_normal_form(pool, right, polarity, cache);
+        let c = negation_normal_form(pool, right, !polarity, cache);
+        let d = negation_normal_form(pool, left, polarity, cache);
+        match polarity {
+            true => build_term!(pool, (and (or {a} {b}) (or {c} {d}))),
+            false => build_term!(pool, (or (and {a} {b}) (and {c} {d}))),
         }
+    } else if polarity {
+        term.clone()
+    } else {
+        build_term!(pool, (not {term.clone()}))
     };
     cache.insert((term.clone(), polarity), result.clone());
     result
