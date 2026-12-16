@@ -445,8 +445,9 @@ impl Substitution {
 
                 // We keep adding `_renamed`s to the variable name as long as it is necessary
                 loop {
-                    // A new name also can't clash with an earlier variable in the binding list, or
-                    // capture a free variable of the body
+                    // A new name also can't clash with an earlier variable in the binding list,
+                    // capture a free variable of the body, or be a variable that this substitution
+                    // replaces
                     let mut clashes_with_free_var = || {
                         !binding_list[i + 1..].iter().any(|(v, _)| *v == new_var)
                             && pool
@@ -456,6 +457,7 @@ impl Substitution {
                     };
                     let clashes = changed
                         && (binding_list[..i].iter().any(|(v, _)| *v == new_var)
+                            || self.map.keys().any(|k| k.as_var() == Some(&new_var))
                             || clashes_with_free_var());
                     if !new_vars.contains(&new_var)
                         && !self.should_be_renamed.as_ref().unwrap().contains(&new_var)
@@ -696,6 +698,10 @@ mod tests {
             "(exists ((y_renamed Int) (y Int)) (= y (+ x y_renamed)))" [x -> y] =>
                 "(exists ((y_renamed Int) (y_renamed_renamed Int))
                     (= y_renamed_renamed (+ y y_renamed)))",
+
+            // It also can't be a variable that the substitution replaces
+            "(forall ((y Int)) (> y 0))" [y_renamed -> y] =>
+                "(forall ((y_renamed_renamed Int)) (> y_renamed_renamed 0))",
         }
     }
 
