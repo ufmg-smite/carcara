@@ -277,7 +277,7 @@ impl<T: Print> Print for &T {
 
 impl Print for str {
     fn print(&self, f: &mut fmt::Formatter, _: &mut Printer) -> fmt::Result {
-        write!(f, "{}", self)
+        write!(f, "{self}")
     }
 }
 
@@ -423,19 +423,19 @@ impl Print for Term {
                 }
                 Ok(())
             }
-            Term::Const(c) => write!(f, "{}", c),
+            Term::Const(c) => write!(f, "{c}"),
             Term::Var(name, _) => write!(f, "{}", quote_symbol(name)),
             Term::App(func, args) => p.s_expr(f, func, args),
             Term::Op(op, args) => {
                 if args.is_empty() {
-                    write!(f, "{}", op)
+                    write!(f, "{op}")
                 } else {
                     p.s_expr(f, op, args)
                 }
             }
             Term::Binder(binder, bindings, term) => {
                 p.binder_depth += 1;
-                write!(f, "({} ", binder)?;
+                write!(f, "({binder} ")?;
                 bindings.print(f, p)?;
                 write!(f, " ")?;
                 term.print(f, p)?;
@@ -467,7 +467,7 @@ impl Print for Term {
                 if !args.is_empty() {
                     write!(f, "(")?;
                 }
-                write!(f, "(_ {}", op)?;
+                write!(f, "(_ {op}")?;
                 p.s_expr_tail(f, op_args)?;
                 if !args.is_empty() {
                     p.s_expr_tail(f, args)?;
@@ -478,7 +478,7 @@ impl Print for Term {
                 if !args.is_empty() {
                     write!(f, "(")?;
                 }
-                write!(f, "(as {} {})", op, sort)?;
+                write!(f, "(as {op} {sort})")?;
                 if !args.is_empty() {
                     p.s_expr_tail(f, args)?;
                 }
@@ -518,7 +518,7 @@ where
 
 impl Print for Operator {
     fn print(&self, f: &mut fmt::Formatter, _: &mut Printer) -> fmt::Result {
-        write!(f, "{}", self)
+        write!(f, "{self}")
     }
 }
 
@@ -539,9 +539,9 @@ where
     H: fmt::Display,
     T: fmt::Display,
 {
-    write!(f, "({}", head)?;
+    write!(f, "({head}")?;
     for e in tail {
-        write!(f, " {}", e)?;
+        write!(f, " {e}")?;
     }
     write!(f, ")")
 }
@@ -563,7 +563,7 @@ fn quote_symbol(symbol: &str) -> Cow<'_, str> {
         || Reserved::from_str(symbol).is_ok()
         || symbol.chars().any(|c| !is_symbol_character(c))
     {
-        Cow::Owned(format!("|{}|", symbol))
+        Cow::Owned(format!("|{symbol}|"))
     } else {
         Cow::Borrowed(symbol)
     }
@@ -596,7 +596,7 @@ impl fmt::Debug for Term {
 impl fmt::Display for Constant {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Constant::Integer(i) => write!(f, "{}", i),
+            Constant::Integer(i) => write!(f, "{i}"),
             Constant::Real(r) => {
                 // TODO: add option to control whether we use GMP notation
                 if r.is_integer() && !r.is_negative() {
@@ -606,8 +606,8 @@ impl fmt::Display for Constant {
                 }
             }
             Constant::String(s) => write!(f, "\"{}\"", escape_string(s)),
-            Constant::RegLan(s, _) => write!(f, "(re.from_automaton \"{}\")", s),
-            Constant::BitVec(val, width) => write!(f, "(_ bv{} {})", val, width), // TODO: comeback to this
+            Constant::RegLan(s, _) => write!(f, "(re.from_automaton \"{s}\")"),
+            Constant::BitVec(val, width) => write!(f, "(_ bv{val} {width})"), // TODO: comeback to this
         }
     }
 }
@@ -620,7 +620,7 @@ impl fmt::Display for Binder {
             Binder::Choice => "choice",
             Binder::Lambda => "lambda",
         };
-        write!(f, "{}", s)
+        write!(f, "{s}")
     }
 }
 
@@ -660,13 +660,13 @@ impl fmt::Display for Sort {
             Sort::Par(args, s) => {
                 write!(f, "(par ")?;
                 write_s_expr(f, &args[0], &args[1..])?;
-                write!(f, " {})", s)
+                write!(f, " {s})")
             }
             Sort::Array(x, y) => write_s_expr(f, "Array", [x, y]),
-            Sort::BitVec(w) => write!(f, "(_ BitVec {})", w),
+            Sort::BitVec(w) => write!(f, "(_ BitVec {w})"),
             Sort::ParamBitVec => write!(f, "(_ BitVec ?)"),
             Sort::Type => write!(f, "Type"),
-            Sort::Set(s) => write!(f, "(Set {})", s),
+            Sort::Set(s) => write!(f, "(Set {s})"),
             Sort::Tuple(sorts) if sorts.is_empty() => write!(f, "UnitTuple"),
             Sort::Tuple(sorts) => write_s_expr(f, "Tuple", sorts),
         }
@@ -693,14 +693,14 @@ impl fmt::Display for Token<'_> {
             Token::OpenParen => write!(f, "("),
             Token::CloseParen => write!(f, ")"),
             Token::Symbol(s) => write!(f, "{}", quote_symbol(s)),
-            Token::Keyword(k) => write!(f, ":{}", k),
-            Token::Numeral(n) => write!(f, "{}", n),
-            Token::Decimal(r) => write!(f, "{}", r),
+            Token::Keyword(k) => write!(f, ":{k}"),
+            Token::Numeral(n) => write!(f, "{n}"),
+            Token::Decimal(r) => write!(f, "{r}"),
             Token::Bitvector(value, width) => {
                 write!(f, "#b{v:0>w$b}", v = value, w = *width as usize)
             }
             Token::String(s) => write!(f, "\"{}\"", escape_string(s)),
-            Token::ReservedWord(r) => write!(f, "{}", r),
+            Token::ReservedWord(r) => write!(f, "{r}"),
             Token::Eof => write!(f, "EOF"),
         }
     }
@@ -720,7 +720,7 @@ impl fmt::Display for ProblemPrelude {
                 write_s_expr(f, &sorts[0], &sorts[1..sorts.len() - 1])?;
                 writeln!(f, " {})", sorts.last().unwrap())?;
             } else {
-                writeln!(f, "() {})", sort)?;
+                writeln!(f, "() {sort})")?;
             }
         }
         Ok(())
@@ -769,7 +769,7 @@ mod tests {
             (build_sort!(pool, (Datatype "List" Int)), "(List Int)"),
         ];
         for (sort, expected) in cases {
-            assert_eq!(expected, format!("{}", sort), "sort: {sort:?}");
+            assert_eq!(expected, format!("{sort}"), "sort: {sort:?}");
         }
     }
 

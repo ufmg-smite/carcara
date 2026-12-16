@@ -31,9 +31,9 @@ fn indent_with_char<C: fmt::Display>(
     indicator_char: C,
 ) -> fmt::Result {
     const INDENT_UNIT: &str = "  ";
-    write!(f, "{}", indicator_char)?;
+    write!(f, "{indicator_char}")?;
     for _ in 0..level {
-        write!(f, "{}", INDENT_UNIT)?;
+        write!(f, "{INDENT_UNIT}")?;
     }
     Ok(())
 }
@@ -61,7 +61,7 @@ where
     T: fmt::Display,
 {
     indent(f, level)?;
-    writeln!(f, "{}", t)
+    writeln!(f, "{t}")
 }
 
 impl TermDiff {
@@ -88,7 +88,7 @@ impl TermDiff {
                 match func {
                     UnaryDiff::Identical(func) => {
                         indent(f, level)?;
-                        writeln!(f, "({}", func)?;
+                        writeln!(f, "({func}")?;
                     }
                     UnaryDiff::Different(l, r) => {
                         plain(f, "(", level)?;
@@ -105,7 +105,7 @@ impl TermDiff {
                 match binder {
                     UnaryDiff::Identical(b) => {
                         indent(f, level)?;
-                        writeln!(f, "({}", b)?;
+                        writeln!(f, "({b}")?;
                     }
                     UnaryDiff::Different(l, r) => {
                         plain(f, "(", level)?;
@@ -117,7 +117,7 @@ impl TermDiff {
                 ElemDiff::print_multiple(
                     f,
                     bindings,
-                    |(var, sort)| format!("({} {})", var, sort),
+                    |(var, sort)| format!("({var} {sort})"),
                     level + 1,
                     use_colors,
                 )?;
@@ -132,7 +132,7 @@ impl TermDiff {
                 ElemDiff::print_multiple(
                     f,
                     assignments,
-                    |(var, value)| format!("({} {})", var, value),
+                    |(var, value)| format!("({var} {value})"),
                     level + 1,
                     use_colors,
                 )?;
@@ -186,16 +186,16 @@ pub enum Applicand {
 impl fmt::Display for Applicand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Applicand::Func(func) => write!(f, "{}", func),
-            Applicand::Op(op) => write!(f, "{}", op),
+            Applicand::Func(func) => write!(f, "{func}"),
+            Applicand::Op(op) => write!(f, "{op}"),
             Applicand::ParamOp(op, args) => {
-                write!(f, "(_ {}", op)?;
+                write!(f, "(_ {op}")?;
                 for a in args {
-                    write!(f, " {}", a)?;
+                    write!(f, " {a}")?;
                 }
                 write!(f, ")")
             }
-            Applicand::AsOp(op, sort) => write!(f, "(as {} {})", op, sort),
+            Applicand::AsOp(op, sort) => write!(f, "(as {op} {sort})"),
         }
     }
 }

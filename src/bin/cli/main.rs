@@ -52,7 +52,7 @@ fn main() -> ExitCode {
         }
         Command::Check(options) => {
             match check_command(options) {
-                Ok(s) => println!("{}", s),
+                Ok(s) => println!("{s}"),
                 Err(e) => {
                     log::error!("{}", e.display(stderr_colors));
                     if cli.print_diffs
@@ -67,7 +67,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Command::Elaborate(options) => elaborate_command(options).map(|(res, _, pf, _)| {
-            println!("{}", res);
+            println!("{res}");
             println!("{}", pf.display(display_options))
         }),
         Command::Bench(options) => match bench_command(options) {
@@ -355,10 +355,10 @@ fn generate_lia_problems_command(options: ParseCommandOptions, use_sharing: bool
     )?;
     for (id, content) in instances {
         let mut file_name = root_file_name.clone().into_os_string();
-        file_name.push(format!("-{}.lia_smt2", id));
+        file_name.push(format!("-{id}.lia_smt2"));
         let file_name = PathBuf::from(file_name);
         File::create(&file_name)
-            .and_then(|mut f| write!(f, "{}", content))
+            .and_then(|mut f| write!(f, "{content}"))
             .map_err(|inner| carcara::Error::Io { inner, file: file_name })?;
     }
 

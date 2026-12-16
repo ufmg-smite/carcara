@@ -567,14 +567,14 @@ impl fmt::Display for DisplayLinearComb<'_> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         fn write_var(f: &mut fmt::Formatter, (var, coeff): (&Rc<Term>, &Rational)) -> fmt::Result {
             if *coeff == 1i32 {
-                write!(f, "{}", var)
+                write!(f, "{var}")
             } else {
                 write!(f, "(* {:?} {})", coeff.to_f64(), var)
             }
         }
 
         let DisplayLinearComb(op, LinearComb(vars, constant)) = self;
-        write!(f, "({} ", op)?;
+        write!(f, "({op} ")?;
         match vars.len() {
             0 => write!(f, "0.0"),
             1 => write_var(f, vars.iter().next().unwrap()),

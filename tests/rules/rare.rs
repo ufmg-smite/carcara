@@ -152,7 +152,7 @@ fn run_rare_tests(test_name: &str, definitions: &str, cases: &[(&str, bool)]) {
             },
             parser::Config::new().apply_function_defs(true),
         )
-        .unwrap_or_else(|e| panic!("parser error during test \"{}\": {}", test_name, e));
+        .unwrap_or_else(|e| panic!("parser error during test \"{test_name}\": {e}"));
 
         // Add all assumed terms as problem premises
         problem.premises = proof
@@ -179,7 +179,7 @@ fn run_rare_tests(test_name: &str, definitions: &str, cases: &[(&str, bool)]) {
 
         let error_message = match &check_result {
             Ok(_) => String::new(),
-            Err(e) => format!("{}", e),
+            Err(e) => format!("{e}"),
         };
 
         let got = check_result.is_ok();
@@ -222,7 +222,7 @@ fn run_rare_file_test(
             .expand_lets(true)
             .allow_int_real_subtyping(true),
     )
-    .unwrap_or_else(|e| panic!("parser error during test \"{}\": {}", test_name, e));
+    .unwrap_or_else(|e| panic!("parser error during test \"{test_name}\": {e}"));
 
     let mut checker = checker::Checker::new(&mut pool, &rare_rules, checker::Config::new());
     let check_result = checker.check(&problem, &proof);
@@ -230,10 +230,9 @@ fn run_rare_file_test(
     match check_result {
         Ok(status) => assert_eq!(
             status, expected_status,
-            "test '{}' expected status={} but got status={}",
-            test_name, expected_status, status
+            "test '{test_name}' expected status={expected_status} but got status={status}"
         ),
-        Err(e) => panic!("checker error during test \"{}\": {}", test_name, e),
+        Err(e) => panic!("checker error during test \"{test_name}\": {e}"),
     }
 }
 

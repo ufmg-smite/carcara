@@ -119,7 +119,7 @@ fn test_hash_consing() {
     let pool_terms = pool.terms.into_vec();
     assert_eq!(pool_terms.len(), expected.len());
     for got in pool_terms {
-        let formatted: &str = &format!("{:#}", got);
+        let formatted: &str = &format!("{got:#}");
         assert!(expected.contains(formatted), "{}", formatted);
     }
 }

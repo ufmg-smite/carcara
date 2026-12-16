@@ -227,10 +227,7 @@ impl SummaryStats {
             "                     (easy): {} ({:.02}%)",
             self.num_easy_assumes, percent_easy
         );
-        println!(
-            "                     (hard): {} ({:.02}%)",
-            num_hard_assumes, percent_hard
-        );
+        println!("                     (hard): {num_hard_assumes} ({percent_hard:.02}%)");
 
         let depths = &self.polyeq_depths;
         if !depths.is_empty() {
@@ -290,7 +287,7 @@ impl CsvStats {
             total,polyeq,polyeq_ratio,assume,assume_ratio"
         )?;
         for i in 0..pipeline_length {
-            write!(dest, ",pipeline_step_{}", i)?;
+            write!(dest, ",pipeline_step_{i}")?;
         }
         writeln!(dest)?;
 

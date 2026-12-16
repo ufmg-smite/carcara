@@ -45,8 +45,8 @@ impl fmt::Display for Trigger {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Self::Epsilon => write!(f, "ε"),
-            Self::Range((l, r)) if l == r => write!(f, "{}", l),
-            Self::Range((l, r)) => write!(f, "{}, {}", l, r),
+            Self::Range((l, r)) if l == r => write!(f, "{l}"),
+            Self::Range((l, r)) => write!(f, "{l}, {r}"),
         }
     }
 }
@@ -364,7 +364,7 @@ impl Automaton {
                     let accept = closure.iter().any(|&s| nfa.all_states[s].accept);
 
                     new_states.push(State {
-                        id: format!("D{}", new_id),
+                        id: format!("D{new_id}"),
                         accept,
                         transitions: BTreeSet::new(),
                     });
@@ -385,7 +385,7 @@ impl Automaton {
         let sink_id = new_states.len();
 
         new_states.push(State {
-            id: format!("D{}", sink_id),
+            id: format!("D{sink_id}"),
             accept: false,
             transitions: BTreeSet::new(),
         });

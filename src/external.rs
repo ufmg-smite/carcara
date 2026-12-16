@@ -38,7 +38,7 @@ impl fmt::Display for ExternalTool {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}", self.command)?;
         for a in &self.args {
-            write!(f, " {}", a)?;
+            write!(f, " {a}")?;
         }
         Ok(())
     }
@@ -139,7 +139,7 @@ pub fn get_problem_string(prelude: &ProblemPrelude, assertions: &[Rc<Term>]) -> 
 
     let mut problem = String::new();
     writeln!(&mut problem, "(set-option :produce-proofs true)").unwrap();
-    write!(&mut problem, "{}", prelude).unwrap();
+    write!(&mut problem, "{prelude}").unwrap();
 
     let options = printer::DisplayOptions::new()
         .use_sharing(false)
@@ -235,7 +235,7 @@ pub fn gen_dimacs<'a>(
     for i in 0..premise_clauses.len() {
         let is_lemma = clause_id_to_lemma.contains_key(&i);
         if mark_lemmas && is_lemma {
-            clauses += &format!("@l{} ", lemma_id).to_owned();
+            clauses += &format!("@l{lemma_id} ").to_owned();
             lemma_id += 1;
         }
         let mut clause_lits = Vec::new();
@@ -263,7 +263,7 @@ pub fn gen_dimacs<'a>(
         NamedTempFile::with_suffix("-proof.cnf").map_err(ExternalError::FailedCreateTempFile)?;
     writeln!(cnf_file, "p cnf {} {}", max_var, premise_clauses.len())
         .map_err(ExternalError::FailedWriteToTempFile)?;
-    write!(cnf_file, "{}", clauses).map_err(ExternalError::FailedWriteToTempFile)?;
+    write!(cnf_file, "{clauses}").map_err(ExternalError::FailedWriteToTempFile)?;
 
     let path = cnf_file.into_temp_path();
     log::info!("[sat_refutation check] Print CNF {}", path.display());
@@ -369,10 +369,7 @@ pub fn collect_premise_clauses(
             });
         });
     });
-    log::debug!(
-        "\t[collecting premises] Collected choices {:?}",
-        choice_terms
-    );
+    log::debug!("\t[collecting premises] Collected choices {choice_terms:?}");
     premise_clauses
 }
 
@@ -474,7 +471,7 @@ fn increase_subproof_depth(proof: Rc<ProofNode>, delta: usize, prefix: &str) -> 
         |_, node, _| -> Result<Rc<ProofNode>, std::convert::Infallible> {
             let node = match node.as_ref().clone() {
                 ProofNode::Assume { id, depth, term } => ProofNode::Assume {
-                    id: format!("{}.{}", prefix, id),
+                    id: format!("{prefix}.{id}"),
                     depth: depth + delta,
                     term,
                 },
@@ -527,7 +524,7 @@ pub fn insert_solver_proof(
         })
         .collect();
 
-    let last_assumption_id_prefix = format!("{}.a", subproof_id);
+    let last_assumption_id_prefix = format!("{subproof_id}.a");
 
     // We use the length of the clause to guarantee this id will not clash with
     // the id of some existing assumption. It does not suffice to get the number
@@ -567,7 +564,7 @@ pub fn insert_solver_proof(
             // as conclusion, so the whole proof is properly connected, we must generate an
             // assumption for this literal
             let assumption = Rc::new(ProofNode::Assume {
-                id: format!("{}{}", last_assumption_id_prefix, next_assumption_id),
+                id: format!("{last_assumption_id_prefix}{next_assumption_id}"),
                 depth: depth + 1,
                 term: t.clone(),
             });

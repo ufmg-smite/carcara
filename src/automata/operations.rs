@@ -60,7 +60,7 @@ pub fn intersection(a1: Automaton, a2: Automaton) -> Result<Automaton, CheckerEr
     queue.push_back(initial_pair);
 
     new_states.push(State {
-        id: format!("{:?}", initial_pair),
+        id: format!("{initial_pair:?}"),
         accept: a1.get_state(a1.initial_state).accept && a2.get_state(a2.initial_state).accept,
         transitions: BTreeSet::new(),
     });
@@ -75,7 +75,7 @@ pub fn intersection(a1: Automaton, a2: Automaton) -> Result<Automaton, CheckerEr
                     let next_id = *state_map.entry(dest).or_insert_with(|| {
                         let id = new_states.len();
                         new_states.push(State {
-                            id: format!("{:?}", dest),
+                            id: format!("{dest:?}"),
                             accept: a1.all_states[t1.to].accept && a2.all_states[t2.to].accept,
                             transitions: BTreeSet::new(),
                         });

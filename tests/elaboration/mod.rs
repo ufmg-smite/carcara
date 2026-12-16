@@ -71,10 +71,7 @@ fn run_tests(
 
         // The input proof must be valid, otherwise the test is exercising an unreachable path
         if let Err(e) = check_proof(&mut pool, &problem, &proof.commands, false) {
-            println!(
-                "Test '{}' case {} failed, input proof is invalid: {}",
-                name, i, e
-            );
+            println!("Test '{name}' case {i} failed, input proof is invalid: {e}");
             result = false;
             continue;
         }
@@ -101,7 +98,7 @@ fn run_tests(
         .unwrap();
 
         if expected.commands != elaborated {
-            println!("Test '{}' case {} failed, got proof:", name, i);
+            println!("Test '{name}' case {i} failed, got proof:");
             let proof = Proof {
                 constant_definitions: Vec::new(),
                 commands: elaborated.clone(),
@@ -114,10 +111,7 @@ fn run_tests(
 
         // The elaborated proof must be valid, with elaborated granularity
         if let Err(e) = check_proof(&mut pool, &problem, &elaborated, true) {
-            println!(
-                "Test '{}' case {} failed, elaborated proof is invalid: {}",
-                name, i, e
-            );
+            println!("Test '{name}' case {i} failed, elaborated proof is invalid: {e}");
             result = false;
         }
     }

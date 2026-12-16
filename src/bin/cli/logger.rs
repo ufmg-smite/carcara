@@ -7,7 +7,7 @@ pub struct Logger {
 
 impl Logger {
     fn prefix(&self, level: Level) -> String {
-        let text = format!("{}:", level).to_lowercase();
+        let text = format!("{level}:").to_lowercase();
         if !self.colors_enabled {
             return text;
         }

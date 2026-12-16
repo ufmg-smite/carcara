@@ -60,7 +60,7 @@ impl MetricsUnit for Duration {
     }
 
     fn display(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{:?}", self)
+        write!(f, "{self:?}")
     }
 }
 
@@ -84,7 +84,7 @@ impl MetricsUnit for f64 {
     }
 
     fn display(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{:.04}", self)
+        write!(f, "{self:.04}")
     }
 }
 
@@ -108,7 +108,7 @@ impl MetricsUnit for usize {
     }
 
     fn display(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", self)
+        write!(f, "{self}")
     }
 }
 

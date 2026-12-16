@@ -121,7 +121,7 @@ impl<'a> fmt::Display for DisplayEunoiaProof<'a> {
                 EunoiaCommand::DeclareSort { name, arity } => {
                     writeln!(f, "(declare-sort {name} {})", arity.display(&None))
                 }
-                EunoiaCommand::SetLogic { name } => writeln!(f, "(set-logic {})", name),
+                EunoiaCommand::SetLogic { name } => writeln!(f, "(set-logic {name})"),
             }?;
         }
         Ok(())
@@ -182,7 +182,7 @@ impl<'a> fmt::Display for DisplayTerm<'a> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let DisplayTerm(term, names) = self;
         match term {
-            EunoiaTerm::Numeral(n) => write!(f, "{}", n),
+            EunoiaTerm::Numeral(n) => write!(f, "{n}"),
             EunoiaTerm::Decimal(r) => {
                 if r.is_negative() {
                     write!(f, "(- ")?;
@@ -197,13 +197,13 @@ impl<'a> fmt::Display for DisplayTerm<'a> {
                 }
                 Ok(())
             }
-            EunoiaTerm::Rational(n, d) => write!(f, "{}/{}", n, d),
-            EunoiaTerm::Id(name) => write!(f, "{}", name),
-            EunoiaTerm::Type(ty) => write!(f, "{}", ty),
+            EunoiaTerm::Rational(n, d) => write!(f, "{n}/{d}"),
+            EunoiaTerm::Id(name) => write!(f, "{name}"),
+            EunoiaTerm::Type(ty) => write!(f, "{ty}"),
             EunoiaTerm::True => write!(f, "true"),
             EunoiaTerm::False => write!(f, "false"),
             EunoiaTerm::App(symbol, args) => {
-                write!(f, "({}", symbol)?;
+                write!(f, "({symbol}")?;
                 for a in args {
                     write!(f, " {}", a.display(names))?;
                 }
@@ -222,7 +222,7 @@ impl<'a> fmt::Display for DisplayTerm<'a> {
             }
             EunoiaTerm::String(string) => {
                 // TODO: should we escape the string?
-                write!(f, "\"{}\"", string)
+                write!(f, "\"{string}\"")
             }
             EunoiaTerm::List(terms) => write!(f, "( {} )", display_terms(terms, names)),
             EunoiaTerm::Var(name, sort) => write!(f, "( {} {} )", name, sort.display(names)),
@@ -241,7 +241,7 @@ impl fmt::Display for EunoiaOperator {
             EunoiaOperator::LessThan => "<",
             EunoiaOperator::LessEq => "<=",
         };
-        write!(f, "{}", s)
+        write!(f, "{s}")
     }
 }
 
@@ -251,7 +251,7 @@ impl fmt::Display for EunoiaType {
             EunoiaType::Bool => write!(f, "Bool"),
             EunoiaType::Type => write!(f, "Type"),
             EunoiaType::Real => write!(f, "Real"),
-            EunoiaType::Name(name) => write!(f, "{}", name),
+            EunoiaType::Name(name) => write!(f, "{name}"),
             EunoiaType::Fun(kind_params, args, result) => {
                 write!(
                     f,
@@ -275,7 +275,7 @@ impl fmt::Display for EunoiaKindParam {
 impl fmt::Display for EunoiaTypeAttr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            EunoiaTypeAttr::Var(name) => write!(f, ":var {}", name),
+            EunoiaTypeAttr::Var(name) => write!(f, ":var {name}"),
             EunoiaTypeAttr::Implicit => write!(f, ":implicit"),
             EunoiaTypeAttr::Requires(lhs, rhs) => write!(
                 f,
@@ -307,9 +307,9 @@ where
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             let mut iter = self.0.clone().into_iter();
             if let Some(head) = iter.next() {
-                write!(f, "{}", head)?;
+                write!(f, "{head}")?;
                 for elem in iter {
-                    write!(f, " {}", elem)?;
+                    write!(f, " {elem}")?;
                 }
             }
             Ok(())

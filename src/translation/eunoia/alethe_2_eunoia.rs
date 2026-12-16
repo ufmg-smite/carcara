@@ -73,10 +73,10 @@ impl EunoiaTranslator {
         premises: Vec<Rc<EunoiaTerm>>,
         arguments: Vec<Rc<EunoiaTerm>>,
     ) {
-        if self.alethe_signature.rule_receives_premises(rule) && premises.is_empty() {
-            println!("'{}' step without premises?", rule);
-            panic!();
-        }
+        assert!(
+            !(self.alethe_signature.rule_receives_premises(rule) && premises.is_empty()),
+            "'{rule}' step without premises?"
+        );
 
         let eunoia_arguments = if self.alethe_signature.rule_receives_varying_arguments(rule) {
             EunoiaList {
@@ -416,13 +416,8 @@ impl VecToVecTranslator<'_> for EunoiaTranslator {
 
                 bindings.iter().for_each(|var| match var.as_ref() {
                     EunoiaTerm::Var(id, sort) => {
-                        let eunoia_sort = match **sort {
-                            EunoiaTerm::Type(ref actual_sort) => actual_sort,
-
-                            _ => {
-                                println!("Expected sort3, got {:?}", sort);
-                                panic!()
-                            }
+                        let EunoiaTerm::Type(ref eunoia_sort) = **sort else {
+                            panic!("Expected sort3, got {sort:?}")
                         };
 
                         self.bind_variable(id, eunoia_sort);
@@ -460,13 +455,8 @@ impl VecToVecTranslator<'_> for EunoiaTranslator {
                     EunoiaTerm::List(bindings) => {
                         bindings.iter().for_each(|var| match var.as_ref() {
                             EunoiaTerm::Var(id, sort) => {
-                                let eunoia_sort = match **sort {
-                                    EunoiaTerm::Type(ref actual_sort) => actual_sort,
-
-                                    _ => {
-                                        println!("Expected sort4, got {:?}", sort);
-                                        panic!()
-                                    }
+                                let EunoiaTerm::Type(ref eunoia_sort) = **sort else {
+                                    panic!("Expected sort4, got {sort:?}")
                                 };
 
                                 self.bind_variable(id, eunoia_sort);
@@ -537,8 +527,7 @@ impl VecToVecTranslator<'_> for EunoiaTranslator {
             }
 
             _ => {
-                println!("No defined translation for term {:?}", term);
-                panic!()
+                panic!("No defined translation for term {term:?}")
             }
         };
         self.cache.insert(term.clone(), translated.clone());
@@ -635,8 +624,7 @@ impl VecToVecTranslator<'_> for EunoiaTranslator {
             Operator::RealDiv => self.alethe_signature.real_div.to_owned(),
 
             _ => {
-                println!("No defined translation for operator {:?}", operator);
-                panic!()
+                panic!("No defined translation for operator {operator:?}");
             }
         }
     }
@@ -870,16 +858,11 @@ impl VecToVecTranslator<'_> for EunoiaTranslator {
                     }
 
                     "rare_rewrite" => {
-                        let rule_name = match eunoia_arguments[0].as_ref() {
-                            EunoiaTerm::String(rare_rewrite_name) => rare_rewrite_name,
-
-                            _ => {
-                                println!(
-                                    "Expected rare_rewrite rule name, got {:?}",
-                                    eunoia_arguments[0]
-                                );
-                                panic!()
-                            }
+                        let EunoiaTerm::String(rule_name) = eunoia_arguments[0].as_ref() else {
+                            panic!(
+                                "Expected rare_rewrite rule name, got {:?}",
+                                eunoia_arguments[0]
+                            );
                         };
 
                         self.translate_generic_step(

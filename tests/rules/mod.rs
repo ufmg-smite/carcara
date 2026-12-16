@@ -15,7 +15,7 @@ fn run_tests(test_name: &str, definitions: &str, cases: &[(&str, bool)]) {
             },
             parser::Config::new().apply_function_defs(true),
         )
-        .unwrap_or_else(|e| panic!("parser error during test \"{}\": {}", test_name, e));
+        .unwrap_or_else(|e| panic!("parser error during test \"{test_name}\": {e}"));
 
         // Since rule tests often use `assume` commands to introduce premises, we search the proof
         // for all `assume`d terms and retroactively add them as the problem premises, to avoid
@@ -45,7 +45,7 @@ fn run_tests(test_name: &str, definitions: &str, cases: &[(&str, bool)]) {
         // Extract error message, if any
         let error_message = match &check_result {
             Ok(_) => String::new(),
-            Err(e) => format!("{}", e),
+            Err(e) => format!("{e}"),
         };
 
         let got = check_result.is_ok();

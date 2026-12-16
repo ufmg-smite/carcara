@@ -12,7 +12,7 @@ fn bitvector_size(pool: &mut Pool, term: &Rc<Term>) -> usize {
     if let Sort::BitVec(size) = pool.sort(term).as_ref() {
         *size as usize
     } else {
-        panic!("trying to get size of non-bitvector term: {}", term)
+        panic!("trying to get size of non-bitvector term: {term}")
     }
 }
 

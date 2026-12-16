@@ -283,9 +283,9 @@ impl fmt::Display for SortError {
             [] => unreachable!(),
             [p] => write!(f, "expected '{}', got '{}'", p, self.got),
             [first, middle @ .., last] => {
-                write!(f, "expected '{}'", first)?;
+                write!(f, "expected '{first}'")?;
                 for p in middle {
-                    write!(f, ", '{}'", p)?;
+                    write!(f, ", '{p}'")?;
                 }
                 write!(f, " or '{}', got '{}'", last, self.got)
             }

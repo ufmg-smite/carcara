@@ -972,7 +972,7 @@ impl<'p, 's> Parser<'p, 's> {
         self.expect_keyword("rule")?;
         let rule = match self.next_token()? {
             (Token::Symbol(s), _) => s.to_owned(),
-            (Token::ReservedWord(r), _) => format!("{}", r),
+            (Token::ReservedWord(r), _) => format!("{r}"),
             (other, pos) => {
                 return Err(self.err(ParserError::UnexpectedToken(other.to_string()), pos));
             }
@@ -1756,7 +1756,7 @@ impl<'p, 's> Parser<'p, 's> {
             // Local sort parameter, but with leading `@` implicitly removed
             other
                 if self.config.implicit_at_sort_alias
-                    && self.has_sort_symbol(&format!("@{}", other)) =>
+                    && self.has_sort_symbol(&format!("@{other}")) =>
             {
                 Sort::Var(other.to_owned())
             }

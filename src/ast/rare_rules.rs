@@ -66,11 +66,11 @@ impl fmt::Display for RuleDefinition {
         }
         write!(f, ")\n  :args (")?;
         for arg in &self.arguments {
-            write!(f, "{} ", arg)?;
+            write!(f, "{arg} ")?;
         }
         write!(f, ")\n  :premises (")?;
         for premise in &self.premises {
-            write!(f, "{} ", premise)?;
+            write!(f, "{premise} ")?;
         }
         write!(f, ")\n  :conclusion {})\n", self.conclusion)
     }

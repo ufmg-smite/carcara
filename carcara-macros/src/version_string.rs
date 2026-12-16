@@ -12,8 +12,8 @@ pub fn version_string(input: TokenStream) -> TokenStream {
 
     let full_string = match (hash, branch) {
         (None, _) => version.to_owned(),
-        (Some(hash), None) => format!("{} [git {}]", version, hash),
-        (Some(hash), Some(branch)) => format!("{} [git {} {}]", version, hash, branch),
+        (Some(hash), None) => format!("{version} [git {hash}]"),
+        (Some(hash), Some(branch)) => format!("{version} [git {hash} {branch}]"),
     };
     quote! { #full_string }.into()
 }

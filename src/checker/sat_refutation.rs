@@ -38,7 +38,7 @@ fn sat_refutation_external_check(
         // The prelude is written in many small pieces, so we use a buffer to avoid having one
         // syscall per piece
         let mut writer = BufWriter::new(&mut f);
-        writeln!(writer, "{}", prelude).map_err(ExternalError::FailedWriteToTempFile)?;
+        writeln!(writer, "{prelude}").map_err(ExternalError::FailedWriteToTempFile)?;
         writer
             .flush()
             .map_err(ExternalError::FailedWriteToTempFile)?;
@@ -63,10 +63,10 @@ fn sat_refutation_external_check(
         let options = printer::DisplayOptions::new()
             .use_sharing(true)
             .smt_lib_strict(true)
-            .sharing_prefix(format!("@p{}_", counter));
+            .sharing_prefix(format!("@p{counter}_"));
         counter += 1;
         if !lemmas_to_th_ids.contains_key(lemma) {
-            log::debug!("Lemma {} not in map {:?}", lemma, lemmas_to_th_ids);
+            log::debug!("Lemma {lemma} not in map {lemmas_to_th_ids:?}");
             unreachable!();
         }
         writeln!(
@@ -84,7 +84,7 @@ fn sat_refutation_external_check(
         "[sat_refutation check] Print lemmas file {}",
         lemmas_file.path().display()
     );
-    write!(lemmas_file, "{}", lemmas_str).map_err(ExternalError::FailedWriteToTempFile)?;
+    write!(lemmas_file, "{lemmas_str}").map_err(ExternalError::FailedWriteToTempFile)?;
     log::info!("[sat_refutation check] Invoke oracle");
 
     call_external_checker(checker, [cnf_path, prelude_file.path(), lemmas_file.path()])
@@ -172,13 +172,10 @@ pub fn sat_refutation(
     let substitution: RapidHashMap<_, _> = choice_terms
         .iter()
         .map(|epsilon| {
-            log::debug!(
-                "\t[sat_refutation check] Collected choice term: {}",
-                epsilon
-            );
+            log::debug!("\t[sat_refutation check] Collected choice term: {epsilon}");
             let (bindings, _) = match_term_err!((choice ... body) = epsilon)?;
             let (_, var_sort) = &bindings[0];
-            let choice_const_name = format!("epsilon{}", choice_id);
+            let choice_const_name = format!("epsilon{choice_id}");
             let choice_const = pool.add(Term::new_var(choice_const_name.clone(), var_sort.clone()));
             choice_id += 1;
             choice_term_const_name.push((epsilon.clone(), choice_const.clone(), choice_const_name));
@@ -187,7 +184,7 @@ pub fn sat_refutation(
         .collect::<Result<_, CheckerError>>()?;
     let mut substitution = Substitution::new(pool, substitution)?;
     substitution.set_capture_avoidance(false);
-    log::debug!("\t[sat_refutation check] substitution {:?}", substitution);
+    log::debug!("\t[sat_refutation check] substitution {substitution:?}");
     let mut choice_assertions = Vec::new();
     let handling_choice = choice_id > 0;
     // maps all assertions needed to define the choice term that appears in a given lemma
@@ -223,7 +220,7 @@ pub fn sat_refutation(
                     .iter()
                     .map(|c| {
                         choice_dependencies.push(c.clone());
-                        let univ_var_name = format!("{}{}", choice_var_name, counter);
+                        let univ_var_name = format!("{choice_var_name}{counter}");
                         counter += 1;
                         let c_sort = pool.sort(c);
                         let univ_var =
@@ -430,22 +427,19 @@ pub fn sat_refutation(
                 lemma_choices.iter().for_each(|epsilon| {
                     if !epsilon_to_assertion.contains_key(epsilon) {
                         log::debug!(
-                            "\t[sat_refutation check] choice not in map: {:?}\nmap: {:?}",
-                            epsilon,
-                            epsilon_to_assertion
+                            "\t[sat_refutation check] choice not in map: {epsilon:?}\nmap: {epsilon_to_assertion:?}"
                         );
                         unreachable!();
                     }
                     assertions.push(epsilon_to_assertion[epsilon].clone());
                 });
 
-                log::debug!("\t[sat_refutation check] Check lemma: {:?}", lemma);
+                log::debug!("\t[sat_refutation check] Check lemma: {lemma:?}");
                 let problem = external::get_problem_string(&prelude, &assertions);
 
                 if let Err(e) = external::get_solver_proof(pool, problem.clone(), smt_solver) {
                     log::debug!(
-                        "\t[sat_refutation check] Failed to check with problem:\n{}",
-                        problem
+                        "\t[sat_refutation check] Failed to check with problem:\n{problem}"
                     );
                     return Err(CheckerError::External(e));
                 }

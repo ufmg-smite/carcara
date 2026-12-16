@@ -49,7 +49,7 @@ pub fn from_dir(args: TokenStream, input: TokenStream) -> TokenStream {
                 let path = path.strip_prefix(&arg).unwrap().strip_prefix('/').unwrap();
                 let path = path.strip_suffix(&ext).unwrap().strip_suffix(".").unwrap();
                 let path = path.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_");
-                syn::Ident::new(&format!("{}_{}", func_ident, path), func_ident.span())
+                syn::Ident::new(&format!("{func_ident}_{path}"), func_ident.span())
             };
             let arg = Literal::string(path);
             if is_ignore {

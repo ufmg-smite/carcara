@@ -166,7 +166,7 @@ impl AletheTheory {
                 }
 
                 _ => {
-                    println!("Actual conclusion: {:?}", conclusion);
+                    println!("Actual conclusion: {conclusion:?}");
                     panic!()
                 }
             },
@@ -186,7 +186,7 @@ impl AletheTheory {
             }
 
             _ => {
-                println!("Actual term: {:?}", conclusion);
+                println!("Actual term: {conclusion:?}");
                 panic!()
             }
         }

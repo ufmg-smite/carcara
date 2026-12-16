@@ -90,14 +90,14 @@ impl std::fmt::Display for Status {
             Status::Valid => "valid",
             Status::Holey => "holey",
         };
-        write!(f, "{}", s)
+        write!(f, "{s}")
     }
 }
 
 fn wrap_parser_error_message(e: &ParserError, pos: &Position) -> String {
     // For unclosed subproof errors, we don't print the position
     if matches!(e, ParserError::UnclosedSubproof(_)) {
-        format!("parser error: {}", e)
+        format!("parser error: {e}")
     } else {
         format!("parser error: {} (on line {}, column {})", e, pos.0, pos.1)
     }

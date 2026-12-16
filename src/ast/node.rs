@@ -465,7 +465,7 @@ fn rename_id_if_needed(ids: &RapidHashSet<String>, command: &mut ProofCommand) {
 
     let mut current_id = format!("{}*", command.id());
     while ids.contains(&current_id) {
-        current_id = format!("{}*", current_id);
+        current_id = format!("{current_id}*");
     }
 
     match command {

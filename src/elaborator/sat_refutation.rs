@@ -62,7 +62,7 @@ fn build_res_step(
             ..Default::default()
         }))
     } else {
-        log::error!("Could not find id {} in res_steps", clause_id);
+        log::error!("Could not find id {clause_id} in res_steps");
         unreachable!();
     }
 }
@@ -270,13 +270,13 @@ pub fn sat_refutation(
             .map(|l| build_term!(elaborator.pool, (not {l.clone()})))
             .collect();
         let problem = get_problem_string(&elaborator.problem.prelude.clone(), &asserts);
-        log::debug!("\tGet proof for lemma {}", i);
+        log::debug!("\tGet proof for lemma {i}");
 
         let solver_proof_commands =
             match get_solver_proof(elaborator.pool, problem.clone(), &tools.smt_solver) {
                 Ok((c, _)) => c,
                 Err(e) => {
-                    log::warn!("\t\tfailed to elaborate theory lemma {:?}: {}", li, e);
+                    log::warn!("\t\tfailed to elaborate theory lemma {li:?}: {e}");
                     return Err(e.into());
                 }
             };

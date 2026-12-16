@@ -146,7 +146,7 @@ fn read_op(tokens: &[TokenTree]) -> (String, usize) {
             }
             (p.as_char().to_string(), 1)
         }
-        other => panic!("expected operator, found {:?}", other),
+        other => panic!("expected operator, found {other:?}"),
     }
 }
 
@@ -275,7 +275,7 @@ fn parse_pat(tt: TokenTree, ctx: &mut ParseCtx) -> Pat {
             Pat::Op { op, args }
         }
 
-        other => panic!("unexpected token in pattern: {:?}", other),
+        other => panic!("unexpected token in pattern: {other:?}"),
     }
 }
 

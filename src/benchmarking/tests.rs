@@ -135,7 +135,7 @@ fn test_metrics_combine() {
         let delta =
             combined_metrics.sum_of_squared_distances - overall_metrics.sum_of_squared_distances;
         let error = delta.abs() / overall_metrics.sum_of_squared_distances;
-        assert!(error < 1.0e-4, "{} ({})", error, num_chunks);
+        assert!(error < 1.0e-4, "{error} ({num_chunks})");
 
         assert_eq!(combined_metrics.max(), overall_metrics.max());
         assert_eq!(combined_metrics.min(), overall_metrics.min());

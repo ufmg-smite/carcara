@@ -37,7 +37,7 @@ fn pretty_error(
             .style(crate::style_if(use_color, |s| s.blue().underline())),
     )?;
     if let Some((line, column)) = pos {
-        writeln!(f, ":{}:{}", line, column)?;
+        writeln!(f, ":{line}:{column}")?;
     } else {
         writeln!(f)?;
     }
@@ -104,7 +104,7 @@ impl<'a> fmt::Display for DisplayError<'a> {
             CliError::CantInferProblemFile(p) => {
                 write!(f, "can't infer problem file: {}", p.display())
             }
-            CliError::InvalidSliceId(id) => write!(f, "invalid id for slice: {}", id),
+            CliError::InvalidSliceId(id) => write!(f, "invalid id for slice: {id}"),
         }
     }
 }

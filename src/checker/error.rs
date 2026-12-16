@@ -344,7 +344,7 @@ impl fmt::Display for DisplayIndexedOp<'_> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "(_ {}", self.0)?;
         for a in self.1 {
-            write!(f, " {}", a)?;
+            write!(f, " {a}")?;
         }
         write!(f, ")")
     }

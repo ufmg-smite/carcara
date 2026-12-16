@@ -103,11 +103,11 @@ fn test_file(proof_path: &Path) {
         // performance
         let short_message = match e {
             Error::Io { .. } => "IO error".to_owned(),
-            Error::Parser(_, (line, column), _) => format!("parser error at {}:{}", line, column),
-            Error::Checker { rule, step, .. } => format!("checker error at '{}' ({})", step, rule),
-            Error::DoesNotReachEmptyClause { .. } => format!("{}", e), // This one is already pretty short
+            Error::Parser(_, (line, column), _) => format!("parser error at {line}:{column}"),
+            Error::Checker { rule, step, .. } => format!("checker error at '{step}' ({rule})"),
+            Error::DoesNotReachEmptyClause { .. } => format!("{e}"), // This one is already pretty short
             Error::Elaborator { rule, step, .. } => {
-                format!("elaborator error at '{}' ({})", step, rule)
+                format!("elaborator error at '{step}' ({rule})")
             }
         };
         panic!(
