@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use indexmap::{IndexMap, IndexSet};
 use rug::Integer;
@@ -16,8 +16,7 @@ struct RewriteContext {
 }
 
 pub fn get_rules() -> &'static [(RewriteTerm, RewriteTerm)] {
-    static RULES: OnceLock<Vec<(RewriteTerm, RewriteTerm)>> = OnceLock::new();
-    RULES.get_or_init(|| {
+    static RULES: LazyLock<Vec<(RewriteTerm, RewriteTerm)>> = LazyLock::new(|| {
         // For each n-ary (right-assoc-nil) operator we need, in this order:
         //   flatten   `(Op (RareList ..x..)) ~> (Op x)`  -- splice a rare list into the parent
         //   singleton `(Op x) ~> x`                       -- a one-argument application is its argument
@@ -76,7 +75,8 @@ pub fn get_rules() -> &'static [(RewriteTerm, RewriteTerm)] {
             build_equation!((BvConcat (RareList ..x..)) ~> (BvConcat x)),
             build_equation!((BvConcat x) ~> x),
         ]
-    })
+    });
+    &RULES
 }
 
 #[derive(Debug, Clone)]

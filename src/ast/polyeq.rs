@@ -276,16 +276,13 @@ impl Polyeq {
         if args.len() != chain.len() + 1 {
             return false;
         }
-        args.windows(2)
+        args.array_windows()
             .zip(chain.iter())
-            .all(|(window, chain_term)| {
-                let (a, b) = (&window[0], &window[1]);
-                match chain_term.as_ref() {
-                    Term::Op(chain_op, args) if *chain_op == op && args.len() == 2 => {
-                        self.eq(a, &args[0]) && self.eq(b, &args[1])
-                    }
-                    _ => false,
+            .all(|([a, b], chain_term)| match chain_term.as_ref() {
+                Term::Op(chain_op, args) if *chain_op == op && args.len() == 2 => {
+                    self.eq(a, &args[0]) && self.eq(b, &args[1])
                 }
+                _ => false,
             })
     }
 

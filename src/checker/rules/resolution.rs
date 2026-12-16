@@ -180,11 +180,9 @@ fn apply_generic_resolution<'a, C: ClauseCollection<'a>>(
     let num_steps = premises.len() - 1;
     assert_num_args(args, num_steps * 2)?;
 
-    let args: Vec<_> = args
-        .chunks(2)
-        .map(|chunk| {
-            let pivot = chunk[0].remove_all_negations();
-            let polarity = chunk[1].clone();
+    let args: Vec<_> = (args.as_chunks::<2>().0.iter())
+        .map(|[pivot, polarity]| {
+            let pivot = pivot.remove_all_negations();
             let polarity = if polarity.is_bool_true() {
                 true
             } else if polarity.is_bool_false() {

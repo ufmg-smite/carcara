@@ -275,8 +275,8 @@ pub fn nary_elim(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
     let expected = match case {
         Case::Chainable => {
             let and_args: Vec<_> = args
-                .windows(2)
-                .map(|args| pool.add(Term::Op(*op, args.to_vec())))
+                .array_windows::<2>()
+                .map(|pair| pool.add(Term::Op(*op, pair.to_vec())))
                 .collect();
             pool.add(Term::Op(Operator::And, and_args))
         }

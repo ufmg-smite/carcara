@@ -19,10 +19,9 @@ struct ResolutionPremise<'a> {
 
 impl<'a> ResolutionPremise<'a> {
     fn from_step(step: &'a StepNode) -> Vec<Self> {
-        let pivots = std::iter::once(None).chain(step.args.chunks(2).map(|chunk| {
-            let pivot = chunk[0].remove_all_negations();
-            let polarity = chunk[1].is_bool_true();
-            Some((pivot, polarity))
+        let pairs = step.args.as_chunks::<2>().0.iter();
+        let pivots = std::iter::once(None).chain(pairs.map(|[pivot, polarity]| {
+            Some((pivot.remove_all_negations(), polarity.is_bool_true()))
         }));
         step.premises
             .iter()

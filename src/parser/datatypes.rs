@@ -259,9 +259,9 @@ impl<'p, 's> Parser<'p, 's> {
         self.expect_token(Token::CloseParen)?;
 
         // Check that all case bodies have the same sort
-        for w in cases.windows(2) {
-            let sorts = [0, 1].map(|i| self.pool.sort(&w[i].body));
-            self.check_sort_eq(&sorts[0], &sorts[1])
+        for [a, b] in cases.array_windows() {
+            let (a, b) = (self.pool.sort(&a.body), self.pool.sort(&b.body));
+            self.check_sort_eq(&a, &b)
                 .map_err(|e| self.err(e, head_pos))?;
         }
 

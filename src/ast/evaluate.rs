@@ -232,7 +232,7 @@ macro_rules! bitvec_op {
 
 macro_rules! comparison_op {
     ($op:tt, $args:expr) => {{
-        fn compare(window: &[Option<Value>]) -> Option<bool> {
+        fn compare(window: &[Option<Value>; 2]) -> Option<bool> {
             match window {
                 [Some(Value::Integer(l)), Some(Value::Integer(r))] => Some(l $op r),
                 [Some(Value::Integer(l)), Some(Value::Real(r))] => Some(l $op r),
@@ -243,7 +243,7 @@ macro_rules! comparison_op {
         }
         Value::Bool(
             $args
-                .windows(2)
+                .array_windows()
                 .try_fold(true, |acc, w| Some(acc && compare(w)?))?,
         )
     }};
@@ -252,8 +252,8 @@ macro_rules! comparison_op {
 /// Evaluates a chainable comparison between strings, which holds if it holds for every pair of
 /// adjacent arguments.
 fn compare_strings(args: &[Option<Value>], compare: fn(&str, &str) -> bool) -> Option<bool> {
-    args.windows(2).try_fold(true, |acc, w| {
-        Some(acc && compare(w[0].as_ref()?.as_str()?, w[1].as_ref()?.as_str()?))
+    args.array_windows().try_fold(true, |acc, [a, b]| {
+        Some(acc && compare(a.as_ref()?.as_str()?, b.as_ref()?.as_str()?))
     })
 }
 
@@ -303,8 +303,8 @@ fn eval_op(pool: &mut Pool, op: Operator, arg_terms: &[Rc<Term>]) -> Option<Valu
         ),
         Operator::Equals => {
             let result = 'block: {
-                for w in args.windows(2) {
-                    if w[0].as_ref()? != w[1].as_ref()? {
+                for [a, b] in args.array_windows() {
+                    if a.as_ref()? != b.as_ref()? {
                         break 'block false;
                     }
                 }

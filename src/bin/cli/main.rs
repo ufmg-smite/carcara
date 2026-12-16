@@ -22,6 +22,7 @@ use std::{
     fs::File,
     io::{IsTerminal, Write},
     path::{Path, PathBuf},
+    process::ExitCode,
     sync::atomic,
 };
 
@@ -34,7 +35,7 @@ fn style_if(b: bool, style_func: fn(Style) -> Style) -> Style {
     }
 }
 
-fn main() {
+fn main() -> ExitCode {
     let cli = Cli::parse();
     let stderr_colors = !cli.no_color && std::io::stderr().is_terminal();
     let stdout_colors = !cli.no_color && std::io::stdout().is_terminal();
@@ -60,20 +61,20 @@ fn main() {
                         eprint!("{}", diff.display(stderr_colors))
                     }
                     println!("invalid");
-                    std::process::exit(1);
+                    return ExitCode::FAILURE;
                 }
             }
-            return;
+            return ExitCode::SUCCESS;
         }
         Command::Elaborate(options) => elaborate_command(options).map(|(res, _, pf, _)| {
             println!("{}", res);
             println!("{}", pf.display(display_options))
         }),
-        Command::Bench(options) => bench_command(options).map(|success| {
-            if !success {
-                std::process::exit(1);
-            }
-        }),
+        Command::Bench(options) => match bench_command(options) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(e) => Err(e),
+        },
         Command::Slice(options) => slice_command(options, cli.no_print_with_sharing)
             .map(|(_, pf, _)| println!("{}", pf.display(display_options))),
         Command::GenerateLiaProblems(options) => {
@@ -91,8 +92,9 @@ fn main() {
         {
             eprint!("{}", diff.display(stderr_colors))
         }
-        std::process::exit(1);
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }
 
 /// The names and contents of the problem, proof and (optional) Rare rules files given in the

@@ -247,7 +247,7 @@ impl Automaton {
     }
 
     /// Returns an iterator over all transitions as `(source_state, destination_state, trigger)` triples.
-    pub fn get_all_transitions(&self) -> impl Iterator<Item = (State, State, Trigger)> + use<'_> {
+    pub fn get_all_transitions(&self) -> impl Iterator<Item = (State, State, Trigger)> {
         self.all_states.iter().flat_map(|state| {
             state.transitions.iter().map(|transition| {
                 (
@@ -299,9 +299,8 @@ impl Automaton {
 
         let mut result = Vec::new();
 
-        for w in points.windows(2) {
-            let a = w[0] as u32;
-            let b = (w[1] - 1) as u32;
+        for &[a, b] in points.array_windows() {
+            let (a, b) = (a as u32, (b - 1) as u32);
 
             let mut dests = BTreeSet::new();
 

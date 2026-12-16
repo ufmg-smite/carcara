@@ -73,14 +73,8 @@ fn recompute_resolution(step: &StepNode) -> Result<Vec<Rc<Term>>, ElaborationErr
     }
 
     let premise_clauses: Vec<_> = step.premises.iter().map(|p| p.clause()).collect();
-    let pivots: Vec<_> = step
-        .args
-        .chunks(2)
-        .map(|chunk| {
-            let pivot = &chunk[0];
-            let polarity = chunk[1].is_bool_true();
-            (pivot, polarity)
-        })
+    let pivots: Vec<_> = (step.args.as_chunks::<2>().0.iter())
+        .map(|[pivot, polarity]| (pivot, polarity.is_bool_true()))
         .collect();
     let result = apply_naive_resolution(&premise_clauses, &pivots)?;
 
