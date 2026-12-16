@@ -383,7 +383,7 @@ pub fn la_generic_partial(
     } else {
         err!(
             "final disequality is not contradictory: '{}'",
-            DisplayLinearComb(&op, &final_disequality),
+            display_linear_comb(&op, &final_disequality),
         )
     }
 }
@@ -486,7 +486,7 @@ pub fn la_tautology(RuleArgs { conclusion, .. }: RuleArgs) -> RuleResult {
         rassert!(
             is_disequality_true,
             "final disequality is not tautological: '{}'",
-            DisplayLinearComb(&op, &disequality),
+            display_linear_comb(&op, &disequality),
         );
         Ok(())
     }
@@ -557,20 +557,18 @@ fn la_mult_generic(conclusion: &[Rc<Term>], is_pos: bool) -> RuleResult {
     assert_eq(r, r_2)
 }
 
-/// A wrapper struct that implements `fmt::Display` for linear combinations.
-struct DisplayLinearComb<'a>(&'a Operator, &'a LinearComb);
-
-impl fmt::Display for DisplayLinearComb<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        fn write_var(f: &mut fmt::Formatter, (var, coeff): (&Rc<Term>, &Rational)) -> fmt::Result {
-            if *coeff == 1i32 {
-                write!(f, "{var}")
-            } else {
-                write!(f, "(* {:?} {})", coeff.to_f64(), var)
-            }
+/// Returns an object that displays a linear combination, as a disequality with the given operator.
+fn display_linear_comb<'a>(op: &'a Operator, comb: &'a LinearComb) -> impl fmt::Display {
+    fn write_var(f: &mut fmt::Formatter, (var, coeff): (&Rc<Term>, &Rational)) -> fmt::Result {
+        if *coeff == 1i32 {
+            write!(f, "{var}")
+        } else {
+            write!(f, "(* {:?} {})", coeff.to_f64(), var)
         }
+    }
 
-        let DisplayLinearComb(op, LinearComb(vars, constant)) = self;
+    let LinearComb(vars, constant) = comb;
+    fmt::from_fn(move |f| {
         write!(f, "({op} ")?;
         match vars.len() {
             0 => write!(f, "0.0"),
@@ -585,5 +583,5 @@ impl fmt::Display for DisplayLinearComb<'_> {
             }
         }?;
         write!(f, " {:?})", constant.to_f64())
-    }
+    })
 }

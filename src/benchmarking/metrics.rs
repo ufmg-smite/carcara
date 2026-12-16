@@ -27,8 +27,8 @@ pub trait MetricsUnit:
     /// Computes the difference between a sample and a mean.
     fn mean_diff(self, mean: Self::MeanType) -> Self::MeanType;
 
-    /// Displays the value into the given formatter.
-    fn display(&self, f: &mut fmt::Formatter) -> fmt::Result;
+    /// Returns an object that displays the `MetricsUnit`.
+    fn display(&self) -> impl fmt::Display;
 
     /// Returns the absolute difference between `self` and `other`.
     fn absolute_diff(self, other: Self) -> Self {
@@ -59,8 +59,8 @@ impl MetricsUnit for Duration {
         self.absolute_diff(mean)
     }
 
-    fn display(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{self:?}")
+    fn display(&self) -> impl fmt::Display {
+        fmt::from_fn(move |f| write!(f, "{self:?}"))
     }
 }
 
@@ -83,8 +83,8 @@ impl MetricsUnit for f64 {
         self - mean
     }
 
-    fn display(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{self:.04}")
+    fn display(&self) -> impl fmt::Display {
+        fmt::from_fn(move |f| write!(f, "{self:.04}"))
     }
 }
 
@@ -107,16 +107,8 @@ impl MetricsUnit for usize {
         (self as f64) - mean
     }
 
-    fn display(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{self}")
-    }
-}
-
-struct DisplayUnit<T: MetricsUnit>(T);
-
-impl<T: MetricsUnit> fmt::Display for DisplayUnit<T> {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        self.0.display(f)
+    fn display(&self) -> impl fmt::Display {
+        fmt::from_fn(move |f| write!(f, "{self}"))
     }
 }
 
@@ -278,27 +270,23 @@ impl<K: Clone, T: MetricsUnit> Metrics<K, T> {
     /// If `total` is true, it will display the total, mean and count; otherwise, it will display
     /// the mean and standard deviation.
     pub fn display(&self, total: bool) -> impl fmt::Display {
-        struct DisplayMetrics<'a, K, T: MetricsUnit>(&'a Metrics<K, T>, bool);
-        impl<'a, K: Clone, T: MetricsUnit> fmt::Display for DisplayMetrics<'a, K, T> {
-            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                if self.1 {
-                    write!(
-                        f,
-                        "{} ({} * {})",
-                        DisplayUnit(self.0.total()),
-                        DisplayUnit(self.0.mean()),
-                        DisplayUnit(self.0.count())
-                    )
-                } else {
-                    write!(
-                        f,
-                        "{} ± {}",
-                        DisplayUnit(self.0.mean()),
-                        DisplayUnit(self.0.standard_deviation())
-                    )
-                }
+        fmt::from_fn(move |f| {
+            if total {
+                write!(
+                    f,
+                    "{} ({} * {})",
+                    self.total().display(),
+                    self.mean().display(),
+                    self.count().display(),
+                )
+            } else {
+                write!(
+                    f,
+                    "{} ± {}",
+                    self.mean().display(),
+                    self.standard_deviation().display(),
+                )
             }
-        }
-        DisplayMetrics(self, total)
+        })
     }
 }

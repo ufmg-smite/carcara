@@ -50,93 +50,69 @@ impl Default for DisplayOptions {
 
 impl Proof {
     pub fn display(&self, options: DisplayOptions) -> impl fmt::Display {
-        struct DisplayProof<'a>(&'a Proof, DisplayOptions);
-
-        impl fmt::Display for DisplayProof<'_> {
-            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                let mut printer = Printer::new(&self.1);
-                if self.1.use_sharing {
-                    printer.term_usage = count_proof_term_usage(self.0);
-                }
-                self.0.print(f, &mut printer)
+        fmt::from_fn(move |f| {
+            let mut printer = Printer::new(&options);
+            if options.use_sharing {
+                printer.term_usage = count_proof_term_usage(self);
             }
-        }
-
-        DisplayProof(self, options)
+            self.print(f, &mut printer)
+        })
     }
 }
 
 impl Term {
     pub fn display(&self, options: DisplayOptions) -> impl fmt::Display {
-        struct DisplayTerm<'a>(&'a Term, DisplayOptions);
-
-        impl fmt::Display for DisplayTerm<'_> {
-            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                let mut printer = Printer::new(&self.1);
-                if self.1.use_sharing {
-                    let mut counts = HashMap::new();
-                    count_subterms_usage(self.0, &mut counts);
-                    printer.term_usage = counts;
-                }
-                self.0.print(f, &mut printer)
+        fmt::from_fn(move |f| {
+            let mut printer = Printer::new(&options);
+            if options.use_sharing {
+                let mut counts = HashMap::new();
+                count_subterms_usage(self, &mut counts);
+                printer.term_usage = counts;
             }
-        }
-
-        DisplayTerm(self, options)
+            self.print(f, &mut printer)
+        })
     }
 }
 
 pub fn display_asserts(assertions: &[Rc<Term>], options: DisplayOptions) -> impl fmt::Display {
-    struct DisplayAsserts<'a>(&'a [Rc<Term>], DisplayOptions);
-
-    impl fmt::Display for DisplayAsserts<'_> {
-        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            let mut printer = Printer::new(&self.1);
-            if self.1.use_sharing {
-                let mut counts = HashMap::new();
-                for term in self.0 {
-                    count_term_usage(term, &mut counts);
-                }
-                printer.term_usage = counts;
+    fmt::from_fn(move |f| {
+        let mut printer = Printer::new(&options);
+        if options.use_sharing {
+            let mut counts = HashMap::new();
+            for term in assertions {
+                count_term_usage(term, &mut counts);
             }
-            for assertion in self.0 {
-                write!(f, "(assert ")?;
-                assertion.print(f, &mut printer)?;
-                writeln!(f, ")")?;
-            }
-            Ok(())
+            printer.term_usage = counts;
         }
-    }
-
-    DisplayAsserts(assertions, options)
+        for assertion in assertions {
+            write!(f, "(assert ")?;
+            assertion.print(f, &mut printer)?;
+            writeln!(f, ")")?;
+        }
+        Ok(())
+    })
 }
 
 pub(crate) fn display_clause_smt_problem(
     clause: &[Rc<Term>],
     options: DisplayOptions,
 ) -> impl fmt::Display {
-    struct DisplayClauseProblem<'a>(&'a [Rc<Term>], DisplayOptions);
-
-    impl fmt::Display for DisplayClauseProblem<'_> {
-        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            let mut printer = Printer::new(&self.1);
-            if self.1.use_sharing {
-                let mut counts = HashMap::new();
-                for term in self.0 {
-                    count_term_usage(term, &mut counts);
-                }
-                printer.term_usage = counts;
+    fmt::from_fn(move |f| {
+        let mut printer = Printer::new(&options);
+        if options.use_sharing {
+            let mut counts = HashMap::new();
+            for term in clause {
+                count_term_usage(term, &mut counts);
             }
-            for term in self.0.iter().dedup() {
-                write!(f, "(assert (not ")?;
-                term.print(f, &mut printer)?;
-                writeln!(f, "))")?;
-            }
-            Ok(())
+            printer.term_usage = counts;
         }
-    }
-
-    DisplayClauseProblem(clause, options)
+        for term in clause.iter().dedup() {
+            write!(f, "(assert (not ")?;
+            term.print(f, &mut printer)?;
+            writeln!(f, "))")?;
+        }
+        Ok(())
+    })
 }
 
 struct Printer<'a> {

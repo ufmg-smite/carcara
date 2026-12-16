@@ -338,16 +338,14 @@ pub enum EqualityError<T: TypeName> {
     },
 }
 
-struct DisplayIndexedOp<'a>(&'a ParamOperator, &'a Vec<Rc<Term>>);
-
-impl fmt::Display for DisplayIndexedOp<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "(_ {}", self.0)?;
-        for a in self.1 {
+fn display_indexed_op(op: &ParamOperator, args: &[Rc<Term>]) -> impl fmt::Display {
+    fmt::from_fn(move |f| {
+        write!(f, "(_ {op}")?;
+        for a in args {
             write!(f, " {a}")?;
         }
         write!(f, ")")
-    }
+    })
 }
 
 /// Errors in the congruence rules.
@@ -393,7 +391,7 @@ pub enum CongruenceError {
     /// The indexed operators of the two terms do not match.
     #[error(
         "indexed operators don't match: '{}' and '{}'",
-        DisplayIndexedOp(&(.0).0, &(.0).1), DisplayIndexedOp(&(.1).0, &(.1).1)
+        display_indexed_op(&(.0).0, &(.0).1), display_indexed_op(&(.1).0, &(.1).1)
     )]
     DifferentIndexedOperators(
         (ParamOperator, Vec<Rc<Term>>),

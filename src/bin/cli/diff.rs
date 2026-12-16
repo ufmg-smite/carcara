@@ -66,15 +66,7 @@ where
 
 impl TermDiff {
     pub fn display(&self, use_colors: bool) -> impl fmt::Display {
-        struct DisplayTermDiff<'a>(&'a TermDiff, bool);
-
-        impl fmt::Display for DisplayTermDiff<'_> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.0.print(f, 0, self.1)
-            }
-        }
-
-        DisplayTermDiff(self, use_colors)
+        fmt::from_fn(move |f| self.print(f, 0, use_colors))
     }
 
     fn print(&self, f: &mut fmt::Formatter, level: usize, use_colors: bool) -> fmt::Result {

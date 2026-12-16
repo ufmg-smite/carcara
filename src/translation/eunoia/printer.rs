@@ -163,16 +163,12 @@ impl fmt::Display for EunoiaConsAttr {
 
 impl Rc<EunoiaTerm> {
     fn display<'a>(&'a self, names: &'a SharingNames) -> impl fmt::Display {
-        struct DisplayShared<'a>(&'a Rc<EunoiaTerm>, &'a SharingNames);
-        impl<'a> fmt::Display for DisplayShared<'a> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                match self.1.as_ref().and_then(|names| names.get(self.0)) {
-                    Some(i) => write!(f, "{SHARING_PREFIX}{i}"),
-                    None => write!(f, "{}", DisplayTerm(self.0.as_ref(), self.1)),
-                }
-            }
-        }
-        DisplayShared(self, names)
+        fmt::from_fn(
+            move |f| match names.as_ref().and_then(|names| names.get(self)) {
+                Some(i) => write!(f, "{SHARING_PREFIX}{i}"),
+                None => write!(f, "{}", DisplayTerm(self.as_ref(), names)),
+            },
+        )
     }
 }
 
@@ -298,24 +294,16 @@ where
     I: IntoIterator + Clone,
     I::Item: fmt::Display,
 {
-    struct DisplaySequence<T>(T);
-    impl<T> fmt::Display for DisplaySequence<T>
-    where
-        T: IntoIterator + Clone,
-        T::Item: fmt::Display,
-    {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            let mut iter = self.0.clone().into_iter();
-            if let Some(head) = iter.next() {
-                write!(f, "{head}")?;
-                for elem in iter {
-                    write!(f, " {elem}")?;
-                }
+    fmt::from_fn(move |f| {
+        let mut iter = seq.clone().into_iter();
+        if let Some(head) = iter.next() {
+            write!(f, "{head}")?;
+            for elem in iter {
+                write!(f, " {elem}")?;
             }
-            Ok(())
         }
-    }
-    DisplaySequence(seq)
+        Ok(())
+    })
 }
 
 /// Maps each term to the number of times it is used, and whether it contains a symbol defined by
