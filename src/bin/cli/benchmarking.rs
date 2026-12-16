@@ -140,7 +140,7 @@ pub fn run_benchmark<S: CollectStats + Default + Send>(
 
         // We of course need to `collect` here to ensure we spawn all threads before starting to
         // `join` them
-        #[allow(clippy::needless_collect)]
+        #[expect(clippy::needless_collect)]
         let workers: Vec<_> = (0..num_jobs.get())
             .map(|_| {
                 let checker_config = checker_config.clone();

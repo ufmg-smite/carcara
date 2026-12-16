@@ -19,7 +19,7 @@ pub enum Implied<T, X> {
 pub type RupAddition = Vec<(IndexSet<Literal>, Option<Literal>, u64)>;
 
 //This enum is used to bookkeeping the action performed by a reverse unit propagation
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub enum DRupProofAction {
     RupStory(IndexSet<Literal>, RupAddition),
     Delete(Rc<Term>),

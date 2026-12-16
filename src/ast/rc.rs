@@ -95,7 +95,6 @@ impl<T> Rc<T> {
     /// Unless you know what you are doing, prefer one of those options instead of using this
     /// method.
     pub(super) unsafe fn new_raw(value: T) -> Self {
-        #[allow(clippy::disallowed_methods)]
         Self(sync::Arc::new(value))
     }
 
