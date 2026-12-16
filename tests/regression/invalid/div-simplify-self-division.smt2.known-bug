@@ -1,0 +1,4 @@
+(assume h1 (= (/ x x) 0.0))
+(step t1 (cl (= (/ x x) 1.0)) :rule div_simplify)
+(step t2 (cl (not (= (/ x x) 1.0)) (not (= (/ x x) 0.0))) :rule la_generic :args (1.0 (- 1.0)))
+(step t3 (cl) :rule resolution :premises (t1 t2 h1))
