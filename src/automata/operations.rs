@@ -10,10 +10,7 @@ use super::{Automaton, StateId, dsu::DSU, utils::intersect_ranges};
 /// Determines whether the automaton contains at least one accepting state reachable
 /// from the initial state using a breadth-first search (BFS).
 pub fn has_reachable_accepting_state(a: &Automaton) -> bool {
-    let accepting_states: Vec<_> = a
-        .all_states
-        .iter()
-        .enumerate()
+    let accepting_states: Vec<_> = (a.all_states.iter().enumerate())
         .filter(|(_, state)| state.accept)
         .collect();
     // Has accepting states? If no, the intersection is empty
@@ -105,10 +102,7 @@ pub fn intersection(a1: Automaton, a2: Automaton) -> Result<Automaton, CheckerEr
 pub fn is_equivalent(a1: Automaton, a2: Automaton) -> bool {
     let offset = a1.all_states.len();
 
-    let accepting_states: Vec<StateId> = a1
-        .all_states
-        .iter()
-        .enumerate()
+    let accepting_states: Vec<StateId> = (a1.all_states.iter().enumerate())
         .filter_map(|(i, state)| state.accept.then_some(i))
         .chain(
             a2.all_states

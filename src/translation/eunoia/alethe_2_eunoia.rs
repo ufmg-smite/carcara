@@ -115,13 +115,9 @@ impl EunoiaTranslator {
     ) {
         // Step-pops are used to close subproofs. Premises shouldn't be empty.
         // Include, as premises, previous step from the actual subproof.
-        premises.push(
-            self.terms.add(EunoiaTerm::Id(
-                previous_command_id
-                    .expect("step without premises?")
-                    .to_owned(),
-            )),
-        );
+        premises.push(self.terms.add(EunoiaTerm::Id(
+            (previous_command_id.expect("step without premises?")).to_owned(),
+        )));
 
         // We include, as argument, the context surrounding this
         // subproof's context.
@@ -240,12 +236,7 @@ impl VecToVecTranslator<'_> for EunoiaTranslator {
 
                 // TODO: encapsulate variables_in_scope
                 // TODO: see how to abstract this into a single function
-                match self
-                    .translation
-                    .alethe_scopes
-                    .variables_in_scope
-                    .get_with_depth(name)
-                {
+                match (self.translation.alethe_scopes.variables_in_scope).get_with_depth(name) {
                     Some((depth, _)) => {
                         if depth < self.translation.alethe_scopes.variables_in_scope.height() - 1 {
                             // This variable is bound somewhere else.  We
@@ -285,12 +276,7 @@ impl VecToVecTranslator<'_> for EunoiaTranslator {
 
                 // TODO: see how to abstract this into a single function, it is repeated
                 // above.
-                match self
-                    .translation
-                    .alethe_scopes
-                    .variables_in_scope
-                    .get_with_depth(name)
-                {
+                match (self.translation.alethe_scopes.variables_in_scope).get_with_depth(name) {
                     Some((depth, _)) => {
                         // TODO: some better way to implement this
                         if depth < self.translation.alethe_scopes.variables_in_scope.height() - 1 {

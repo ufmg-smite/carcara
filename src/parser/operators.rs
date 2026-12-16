@@ -370,12 +370,7 @@ impl<'p, 's> Parser<'p, 's> {
             ParamOperator::TupleSelect => {
                 assert_num_args(op_args, 1)?;
                 assert_num_args(args, 1)?;
-                if op_args[0]
-                    .as_integer()
-                    .as_ref()
-                    .and_then(Integer::to_usize)
-                    .is_none()
-                {
+                if (op_args[0].as_integer().as_ref().and_then(Integer::to_usize)).is_none() {
                     return Err(ParserError::ExpectedIntegerConstant(op_args[0].clone()));
                 }
                 let Sort::Tuple(elems) = sorts[0].as_ref() else {

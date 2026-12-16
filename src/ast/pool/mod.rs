@@ -89,11 +89,7 @@ impl Pool {
     /// just returns an `Rc` pointing to the existing allocation, possibly in this pool's parent.
     /// This method also computes the term's sort, and adds it to the sort cache.
     pub fn add(&mut self, term: Term) -> Rc<Term> {
-        if let Some(in_parent) = self
-            .parent
-            .as_ref()
-            .and_then(|p| p.terms.get(&term).cloned())
-        {
+        if let Some(in_parent) = (self.parent.as_ref()).and_then(|p| p.terms.get(&term).cloned()) {
             return in_parent;
         }
         let (term, is_novel) = self.terms.add_is_novel(term);
@@ -108,11 +104,7 @@ impl Pool {
     /// If the sort was not originally in the term pool, it is added to it. Otherwise, this method
     /// just returns an `Rc` pointing to the existing allocation, possibly in this pool's parent.
     pub fn add_sort(&mut self, sort: Sort) -> Rc<Sort> {
-        if let Some(in_parent) = self
-            .parent
-            .as_ref()
-            .and_then(|p| p.sorts.get(&sort).cloned())
-        {
+        if let Some(in_parent) = (self.parent.as_ref()).and_then(|p| p.sorts.get(&sort).cloned()) {
             return in_parent;
         }
         self.sorts.add(sort)
@@ -153,11 +145,7 @@ impl Pool {
     /// This method uses a cache, so there is no additional cost to computing the free variables of
     /// a term multiple times.
     pub fn free_vars<'a>(&'a mut self, term: &Rc<Term>) -> &'a TermSet {
-        if self
-            .parent
-            .as_ref()
-            .is_some_and(|p| p.free_vars_cache.contains_key(term))
-        {
+        if (self.parent.as_ref()).is_some_and(|p| p.free_vars_cache.contains_key(term)) {
             return &self.parent.as_ref().unwrap().as_ref().free_vars_cache[term];
         }
         self.compute_free_vars(term)
@@ -165,11 +153,7 @@ impl Pool {
 
     /// Returns an `IndexSet` containing all `choice` subterms of the given term.
     pub fn choice_subterms(&mut self, term: &Rc<Term>) -> &TermSet {
-        if self
-            .parent
-            .as_ref()
-            .is_some_and(|p| p.choice_subterms_cache.contains_key(term))
-        {
+        if (self.parent.as_ref()).is_some_and(|p| p.choice_subterms_cache.contains_key(term)) {
             return &self.parent.as_ref().unwrap().as_ref().choice_subterms_cache[term];
         }
         self.compute_choice_subterms(term)

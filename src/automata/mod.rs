@@ -425,10 +425,7 @@ impl Automaton {
     /// takes over the range transitions and acceptance of its epsilon closure.
     pub fn epsilon_eliminate(&self) -> Automaton {
         let closures = self.state_closures();
-        let all_states = self
-            .all_states
-            .iter()
-            .enumerate()
+        let all_states = (self.all_states.iter().enumerate())
             .map(|(i, state)| {
                 let mut accept = false;
                 let mut transitions = BTreeSet::new();

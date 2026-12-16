@@ -284,12 +284,8 @@ pub trait VecToVecTranslator<'a> {
     fn get_last_introduced_context_id(&self) -> String {
         // TODO: do not hard-code this string
         String::from("ctx")
-            + &(self
-                .get_read_translator_data()
-                .alethe_scopes
-                .get_contexts_opened()
-                - 1)
-            .to_string()
+            + &((self.get_read_translator_data().alethe_scopes).get_contexts_opened() - 1)
+                .to_string()
     }
 
     /// Inspects a given Alethe step from which we want to extract its id,
@@ -455,12 +451,7 @@ pub trait VecToVecTranslator<'a> {
         // We only translate pre-ordered proofs.
 
         // Clean previously created data.
-        if self
-            .get_read_translator_data()
-            .alethe_scopes
-            .get_contexts_opened()
-            > 0
-        {
+        if (self.get_read_translator_data().alethe_scopes).get_contexts_opened() > 0 {
             let mut_data = self.get_mut_translator_data();
             mut_data.translated_proof = Vec::new();
             mut_data.alethe_scopes.clean_scopes();

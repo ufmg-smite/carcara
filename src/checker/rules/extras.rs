@@ -218,10 +218,7 @@ pub fn beta_equiv(RuleArgs { conclusion, pool, polyeq_time, .. }: RuleArgs) -> R
 
     // The reduced term must be the same as the right-hand side, up to renaming of bound variables.
     // Unlike `alpha_equiv`, we don't allow reordering of equalities
-    if !Polyeq::new()
-        .alpha_equiv(true)
-        .eq_with_time(&reduced, right, polyeq_time)
-    {
+    if !(Polyeq::new().alpha_equiv(true)).eq_with_time(&reduced, right, polyeq_time) {
         return Err(EqualityError::ExpectedEqual(reduced, right.clone()).into());
     }
     Ok(())

@@ -85,11 +85,8 @@ pub fn bind(
         r_bindings.len(),
     );
 
-    let [l_bindings, r_bindings] = [l_bindings, r_bindings].map(|b| {
-        b.iter()
-            .map(|var| pool.add(var.clone().into()))
-            .collect::<Vec<_>>()
-    });
+    let [l_bindings, r_bindings] = [l_bindings, r_bindings]
+        .map(|b| (b.iter().map(|var| pool.add(var.clone().into()))).collect::<Vec<_>>());
 
     // The terms in the quantifiers must be phi and phi'
     assert_eq(left, phi)?;
@@ -457,11 +454,7 @@ pub fn onepoint(
 
     let points = extract_points(pool, quant, left);
 
-    let assigned: HashSet<String> = context
-        .last()
-        .unwrap()
-        .args
-        .iter()
+    let assigned: HashSet<String> = (context.last().unwrap().args.iter())
         .filter_map(AnchorArg::as_assign)
         .map(|(name, _)| name.clone())
         .collect();
@@ -498,10 +491,7 @@ pub fn onepoint(
     //
     // We must then make sure that `var_args == r_bindings`, and that
     // `union(var_args, point_vars) == l_bindings`.
-    let var_args: Vec<_> = context
-        .args
-        .iter()
-        .filter_map(AnchorArg::as_variable)
+    let var_args: Vec<_> = (context.args.iter().filter_map(AnchorArg::as_variable))
         .cloned()
         .collect();
 

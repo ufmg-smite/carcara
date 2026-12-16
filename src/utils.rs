@@ -194,10 +194,7 @@ impl<K: Eq + Hash, V> HashMapStack<K, V> {
         K: Borrow<Q>,
         Q: Eq + Hash + ?Sized,
     {
-        self.scopes
-            .iter()
-            .enumerate()
-            .rev()
+        (self.scopes.iter().enumerate().rev())
             .find_map(|(depth, scope)| scope.get(key).map(|v| (depth, v)))
     }
 

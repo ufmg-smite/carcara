@@ -119,10 +119,7 @@ fn flip_needed_premises(pool: &mut Pool, step: StepNode) -> Rc<ProofNode> {
 
     if flipped.iter().any(|f| *f) {
         let mut ids = IdHelper::new(&step.id);
-        let new_premises: Vec<_> = step
-            .premises
-            .iter()
-            .zip(flipped)
+        let new_premises: Vec<_> = (step.premises.iter().zip(flipped))
             .map(|(p, flip)| {
                 if flip {
                     add_symm_step(pool, p, ids.next_id())
@@ -360,11 +357,7 @@ fn generic_eq_congruent(
     let mut resolution_args = Vec::new();
 
     // (2) Then, we construct `eq_symmetric`/`equiv1` steps for each unique flipped premise.
-    for (&(u, t), _) in premises
-        .iter()
-        .zip(&flipped)
-        .filter(|(_, flipped)| **flipped)
-    {
+    for (&(u, t), _) in (premises.iter().zip(&flipped)).filter(|(_, flipped)| **flipped) {
         // The resolution step we are building would not work with duplicate premises, so we must
         // skip them. This will be fixed later with a weakening step.
         if !seen_premises.insert((u.clone(), t.clone())) {
@@ -404,12 +397,7 @@ fn generic_eq_congruent(
             .enumerate()
             .filter(|(i, _)| !flipped[*i])
             // ...followed by the flipped premises, which are added by resolution
-            .chain(
-                original_clause
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| flipped[*i]),
-            )
+            .chain((original_clause.iter().enumerate()).filter(|(i, _)| flipped[*i]))
             .map(|(_, t)| t.clone())
             .dedup() // ...with duplicates removed
             .collect()

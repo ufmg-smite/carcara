@@ -78,10 +78,7 @@ impl ExternalTool {
             .map_err(ExternalError::FailedSpawn)?;
 
         if !stdin.is_empty() {
-            process
-                .stdin
-                .take()
-                .expect("failed to open solver stdin")
+            (process.stdin.take().expect("failed to open solver stdin"))
                 .write_all(stdin)
                 .map_err(ExternalError::FailedWriteToStdin)?;
         }

@@ -214,10 +214,7 @@ pub fn sat_refutation(
                 let mut forall_bindings = Vec::new();
                 let (choice_var_name, _) = &bindings[0];
                 let mut choice_dependencies = Vec::new();
-                let univ_vars = pool
-                    .choice_subterms(body)
-                    .clone()
-                    .iter()
+                let univ_vars = (pool.choice_subterms(body).clone().iter())
                     .map(|c| {
                         choice_dependencies.push(c.clone());
                         let univ_var_name = format!("{choice_var_name}{counter}");

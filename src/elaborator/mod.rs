@@ -262,11 +262,7 @@ impl<'e> Elaborator<'e> {
     ) -> Result<Rc<ProofNode>, ElaborationError> {
         let mut found = None;
         for p in &self.problem.premises {
-            if Polyeq::new()
-                .mod_reordering(true)
-                .mod_nary(true)
-                .eq(term, p)
-            {
+            if (Polyeq::new().mod_reordering(true).mod_nary(true)).eq(term, p) {
                 found = Some(p.clone());
                 break;
             }

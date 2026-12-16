@@ -1376,11 +1376,7 @@ pub fn re_unfold_neg(RuleArgs { premises, conclusion, pool, .. }: RuleArgs) -> R
     let [(l_name, _)] = bindings.as_slice() else {
         return err!("expected the quantifier to bind a single variable");
     };
-    if pool
-        .free_vars(term)
-        .iter()
-        .any(|v| v.as_var() == Some(l_name))
-    {
+    if (pool.free_vars(term).iter()).any(|v| v.as_var() == Some(l_name)) {
         return err!("bound variable '{l_name}' captures a free variable of '{term}'");
     }
 

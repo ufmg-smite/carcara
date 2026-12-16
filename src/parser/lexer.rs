@@ -350,11 +350,7 @@ impl<'s> Lexer<'s> {
             return Err(self.err(ParserError::EmptyBitvector));
         }
 
-        if let Some(width) = s
-            .len()
-            .checked_mul(bits_per_char)
-            .and_then(|w| w.try_into().ok())
-        {
+        if let Some(width) = (s.len().checked_mul(bits_per_char)).and_then(|w| w.try_into().ok()) {
             let value = Integer::from_str_radix(s, base).unwrap();
             Ok(Token::Bitvector(value, width))
         } else {

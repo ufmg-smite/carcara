@@ -127,11 +127,7 @@ impl<'a> PolyeqElaborator<'a> {
                         let a_sorts = a_bindings.iter().map(|(_, sort)| sort);
                         assert!(a_sorts.eq(b_bindings.iter().map(|(_, sort)| sort)));
 
-                        let variable_args = a_bindings
-                            .iter()
-                            .chain(b_bindings)
-                            .dedup()
-                            .cloned()
+                        let variable_args = (a_bindings.iter().chain(b_bindings).dedup().cloned())
                             .map(AnchorArg::Variable);
 
                         let assign_args =

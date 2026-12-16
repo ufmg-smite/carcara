@@ -52,12 +52,9 @@ fn apply_naive_resolution<'a>(
             (negated_pivot, pivot)
         };
 
-        let pos = current
-            .iter()
-            .position(|x| x == &pivot_in_current)
-            .ok_or_else(|| {
-                ResolutionError::PivotNotFound(literal_to_term(pool, pivot_in_current))
-            })?;
+        let pos = (current.iter().position(|x| x == &pivot_in_current)).ok_or_else(|| {
+            ResolutionError::PivotNotFound(literal_to_term(pool, pivot_in_current))
+        })?;
         current.remove(pos);
 
         let mut found = false;

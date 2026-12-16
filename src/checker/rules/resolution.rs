@@ -58,12 +58,7 @@ fn rup(conclusion: &[Rc<Term>], premises: &[Premise]) -> bool {
     // empty clause represents an actual empty clause, i.e. ⊥.
     let mut clauses: Vec<Option<IndexSet<(bool, &Rc<Term>)>>> = premises
         .iter()
-        .map(|p| {
-            p.clause
-                .iter()
-                .map(Rc::remove_all_negations_with_polarity)
-                .collect()
-        })
+        .map(|p| (p.clause.iter().map(Rc::remove_all_negations_with_polarity)).collect())
         .map(Some)
         .collect();
 

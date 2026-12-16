@@ -211,10 +211,7 @@ impl<'s> FunctionDef<'s> {
 
         // Build a hash map of all the parameter names and the values they will
         // take
-        let substitution = self
-            .params
-            .iter()
-            .zip(args)
+        let substitution = (self.params.iter().zip(args))
             .map(|((n, s), arg)| (p.add(Term::new_var(*n, s.clone())), arg))
             .collect();
 

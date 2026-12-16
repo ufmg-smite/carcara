@@ -530,11 +530,7 @@ fn check_outbound_capture(
 fn check_anchor_capture(pool: &mut Pool, context: &mut ContextStack) -> RuleResult {
     use crate::ast::AnchorArg;
 
-    let fixed: Vec<_> = context
-        .last()
-        .unwrap()
-        .args
-        .iter()
+    let fixed: Vec<_> = (context.last().unwrap().args.iter())
         .filter_map(|arg| match arg {
             AnchorArg::Variable(var) => Some(pool.add(var.clone().into())),
             AnchorArg::Assign(..) => None,
