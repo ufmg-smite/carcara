@@ -533,7 +533,7 @@ impl SortSubstitution {
         }
 
         let result = match sort.as_ref() {
-            Sort::Var(var) if self.map.contains_key(var) => return self.map[var].clone(),
+            Sort::Var(var) if let Some(sort) = self.map.get(var) => return sort.clone(),
             Sort::Atom(sort, args) => {
                 let new_args = apply_to_sequence!(args).into_boxed_slice();
                 pool.add_sort(Sort::Atom(sort.clone(), new_args))

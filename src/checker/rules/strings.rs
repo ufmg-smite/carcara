@@ -1271,51 +1271,47 @@ pub fn re_kleene_star_unfold_pos(
     match_term_err!((or (= t_1 "") (strinre t_2 t_3) (and t_4 (not (= t_5 "")) (not (= t_6 "")))) = &conclusion[0])?;
 
     let expanded = match r.as_ref() {
-        Term::Op(Operator::ReKleeneClosure, args) => {
-            if let Some(r_1) = args.first() {
-                let new_t = pool.add(Term::Op(
-                    Operator::ReConcat,
-                    vec![r_1.clone(), r.clone(), r_1.clone()],
-                ));
-                let (k, m) = re_unfold_pos_concat(pool, t.clone(), new_t)?;
-                let concat_args = concat_extract(k.clone());
-                match &concat_args[..] {
-                    [k_0, k_1, k_2] => {
-                        let eq = build_term!(pool, (= {t.clone()} (strconcat {k_0.clone()} {k_1.clone()} {k_2.clone()})));
-                        let empty = pool.add(Term::new_string(""));
-                        let simplified = if m.is_bool_true() {
-                            pool.add(Term::Op(Operator::And, vec![eq.clone()]))
-                        } else {
-                            match m.as_ref() {
-                                Term::Op(Operator::And, args) => {
-                                    let mut new_args: Vec<Rc<Term>> = Vec::new();
-                                    new_args.push(eq.clone());
-                                    new_args.extend(args.clone());
-                                    pool.add(Term::Op(Operator::And, new_args))
-                                }
-                                _ => unreachable!(),
+        Term::Op(Operator::ReKleeneClosure, args) if let Some(r_1) = args.first() => {
+            let new_t = pool.add(Term::Op(
+                Operator::ReConcat,
+                vec![r_1.clone(), r.clone(), r_1.clone()],
+            ));
+            let (k, m) = re_unfold_pos_concat(pool, t.clone(), new_t)?;
+            let concat_args = concat_extract(k.clone());
+            match &concat_args[..] {
+                [k_0, k_1, k_2] => {
+                    let eq = build_term!(pool, (= {t.clone()} (strconcat {k_0.clone()} {k_1.clone()} {k_2.clone()})));
+                    let empty = pool.add(Term::new_string(""));
+                    let simplified = if m.is_bool_true() {
+                        pool.add(Term::Op(Operator::And, vec![eq.clone()]))
+                    } else {
+                        match m.as_ref() {
+                            Term::Op(Operator::And, args) => {
+                                let mut new_args: Vec<Rc<Term>> = Vec::new();
+                                new_args.push(eq.clone());
+                                new_args.extend(args.clone());
+                                pool.add(Term::Op(Operator::And, new_args))
                             }
-                        };
-                        Ok(build_term!(
-                            pool,
-                            (or
-                                (= {t.clone()} {empty.clone()})
-                                (strinre {t.clone()} {r_1.clone()})
-                                (and
-                                    {simplified}
-                                    (not (= {k_0.clone()} {empty.clone()}))
-                                    (not (= {k_2.clone()} {empty}))
-                                )
+                            _ => unreachable!(),
+                        }
+                    };
+                    Ok(build_term!(
+                        pool,
+                        (or
+                            (= {t.clone()} {empty.clone()})
+                            (strinre {t.clone()} {r_1.clone()})
+                            (and
+                                {simplified}
+                                (not (= {k_0.clone()} {empty.clone()}))
+                                (not (= {k_2.clone()} {empty}))
                             )
-                        ))
-                    }
-                    _ => Err(CheckerError::TermOfWrongForm(
-                        "(str.++ k1 k2 k3)",
-                        k.clone(),
-                    )),
+                        )
+                    ))
                 }
-            } else {
-                unreachable!()
+                _ => Err(CheckerError::TermOfWrongForm(
+                    "(str.++ k1 k2 k3)",
+                    k.clone(),
+                )),
             }
         }
         _ => Err(CheckerError::TermOfWrongForm("(re.* ...)", r.clone())),

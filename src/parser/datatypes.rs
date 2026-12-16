@@ -314,8 +314,8 @@ impl<'p, 's> Parser<'p, 's> {
             (Token::ReservedWord(Reserved::Underscore), _) => Ok(MatchPattern::Wildcard),
 
             // Nullary constructor
-            (Token::Symbol(s), _) if constructors.get(s).is_some() => {
-                let n = constructors.get(s).unwrap().selectors.len();
+            (Token::Symbol(s), _) if let Some(constructor) = constructors.get(s) => {
+                let n = constructor.selectors.len();
                 if n == 0 {
                     Ok(MatchPattern::Cons(s.to_owned(), Vec::new()))
                 } else {

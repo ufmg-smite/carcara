@@ -373,34 +373,33 @@ fn extract_points(pool: &mut Pool, quant: Binder, term: &Rc<Term>) -> HashSet<(S
                     .any(|v| shadowed.contains(v.as_var().unwrap()))
         };
         match polarity {
-            true => {
-                if let Some((a, b)) = match_term!((= a b) = term) {
-                    if let Some(a) = a.as_var()
-                        && !contains_shadowed_var(a, b)
-                    {
-                        acc.insert((a.to_owned(), b.clone()));
-                    }
-                    if let Some(b) = b.as_var()
-                        && !contains_shadowed_var(b, a)
-                    {
-                        acc.insert((b.to_owned(), a.clone()));
-                    }
-                } else if let Some(args) = match_term!((and ...) = term) {
-                    for a in args {
-                        find_points(pool, acc, seen, shadowed, true, a);
-                    }
+            true if let Some((a, b)) = match_term!((= a b) = term) => {
+                if let Some(a) = a.as_var()
+                    && !contains_shadowed_var(a, b)
+                {
+                    acc.insert((a.to_owned(), b.clone()));
+                }
+                if let Some(b) = b.as_var()
+                    && !contains_shadowed_var(b, a)
+                {
+                    acc.insert((b.to_owned(), a.clone()));
                 }
             }
-            false => {
-                if let Some((p, q)) = match_term!((=> p q) = term) {
-                    find_points(pool, acc, seen, shadowed, true, p);
-                    find_points(pool, acc, seen, shadowed, false, q);
-                } else if let Some(args) = match_term!((or ...) = term) {
-                    for a in args {
-                        find_points(pool, acc, seen, shadowed, false, a);
-                    }
+            true if let Some(args) = match_term!((and ...) = term) => {
+                for a in args {
+                    find_points(pool, acc, seen, shadowed, true, a);
                 }
             }
+            false if let Some((p, q)) = match_term!((=> p q) = term) => {
+                find_points(pool, acc, seen, shadowed, true, p);
+                find_points(pool, acc, seen, shadowed, false, q);
+            }
+            false if let Some(args) = match_term!((or ...) = term) => {
+                for a in args {
+                    find_points(pool, acc, seen, shadowed, false, a);
+                }
+            }
+            _ => {}
         }
     }
 

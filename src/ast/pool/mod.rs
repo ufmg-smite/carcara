@@ -304,12 +304,8 @@ impl Pool {
                 let func_sort = self.compute_sort(f).clone();
                 let (params, sorts) = match func_sort.as_ref() {
                     Sort::Function(sorts) => (None, sorts),
-                    Sort::Par(vars, inner) => {
-                        if let Sort::Function(sorts) = inner.as_ref() {
-                            (Some(vars), sorts)
-                        } else {
-                            unreachable!()
-                        }
+                    Sort::Par(vars, inner) if let Sort::Function(sorts) = inner.as_ref() => {
+                        (Some(vars), sorts)
                     }
                     _ => unreachable!(), // We assume that the function is correctly sorted
                 };

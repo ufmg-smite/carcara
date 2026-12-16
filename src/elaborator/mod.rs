@@ -188,12 +188,8 @@ impl<'e> Elaborator<'e> {
                 self.elaborate_assume(id, *depth, term)
                     .map_err(|e| e.at_assume(id))
             }
-            ProofNode::Step(s) => {
-                if let Some(func) = get_elaboration_function(&s.rule) {
-                    func(self.pool, context, s).map_err(|e| e.at(s))
-                } else {
-                    Ok(node.clone())
-                }
+            ProofNode::Step(s) if let Some(func) = get_elaboration_function(&s.rule) => {
+                func(self.pool, context, s).map_err(|e| e.at(s))
             }
             _ => Ok(node.clone()),
         })
@@ -240,17 +236,12 @@ impl<'e> Elaborator<'e> {
             })
         }
 
-        proof.mutate(|context, node, _| {
-            match node.as_ref() {
-                ProofNode::Step(s) => {
-                    if let Some(func) = get_elaboration_function(&s.rule) {
-                        return func(self.pool, context, s).map_err(|e| e.at(s));
-                    }
-                }
-                ProofNode::Subproof(_) => unreachable!(),
-                ProofNode::Assume { .. } => (),
+        proof.mutate(|context, node, _| match node.as_ref() {
+            ProofNode::Step(s) if let Some(func) = get_elaboration_function(&s.rule) => {
+                func(self.pool, context, s).map_err(|e| e.at(s))
             }
-            Ok(node.clone())
+            ProofNode::Subproof(_) => unreachable!(),
+            ProofNode::Step(_) | ProofNode::Assume { .. } => Ok(node.clone()),
         })
     }
 

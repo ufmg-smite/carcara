@@ -103,14 +103,11 @@ impl LinearComb {
                 inner_coeff *= coeff;
                 self.add_term(var, &inner_coeff);
             }
-            _ => {
-                if let Some(mut r) = term.as_fraction() {
-                    r *= coeff;
-                    self.1 += r;
-                } else {
-                    self.insert(term.clone(), coeff.clone());
-                }
+            _ if let Some(mut r) = term.as_fraction() => {
+                r *= coeff;
+                self.1 += r;
             }
+            _ => self.insert(term.clone(), coeff.clone()),
         }
     }
 

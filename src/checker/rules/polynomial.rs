@@ -63,26 +63,25 @@ impl Polynomial {
                 self.1 += coeff * result.1;
             }
             Term::Op(Operator::RealDiv, args)
-                if args.len() == 2 && args[1].as_fraction().is_some_and(|r| !r.is_zero()) =>
+                if args.len() == 2
+                    && let Some(r) = args[1].as_fraction()
+                    && !r.is_zero() =>
             {
-                let r = args[1].as_fraction().unwrap();
                 self.add_term(&args[0], &(coeff / r));
             }
             Term::Op(Operator::ToReal, args) => {
                 self.add_term(&args[0], coeff);
             }
-            _ => {
-                if let Some(mut r) = term.as_fraction() {
-                    r *= coeff;
-                    self.1 += r;
-                } else if let Some((value, _)) = term.as_bitvector() {
-                    // The width is irrelevant for the normalization, overflow will be dealt with
-                    // later, using the `modulo` method
-                    self.1 += Rational::from(value) * coeff;
-                } else {
-                    self.insert(Monomial(vec![term.clone()]), coeff.clone());
-                }
+            _ if let Some(mut r) = term.as_fraction() => {
+                r *= coeff;
+                self.1 += r;
             }
+            // The width is irrelevant for the normalization, overflow will be dealt with later,
+            // using the `modulo` method
+            _ if let Some((value, _)) = term.as_bitvector() => {
+                self.1 += Rational::from(value) * coeff;
+            }
+            _ => self.insert(Monomial(vec![term.clone()]), coeff.clone()),
         }
     }
 

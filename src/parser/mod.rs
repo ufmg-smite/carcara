@@ -1596,24 +1596,16 @@ impl<'p, 's> Parser<'p, 's> {
                 self.make_app(func, args)
                     .map_err(|err| self.err(err, head_pos))
             }
-            // Here, I would like to use an `if let` guard, like:
-            //
-            //     Token::Symbol(s) if let Ok(operator) = Operator::from_str(s) => { ... }
-            //
-            // However, `if let` guards are still nightly only. For more info, see:
-            // https://github.com/rust-lang/rust/issues/51114
-            Token::Symbol(s) if Operator::from_str(s).is_ok() => {
-                let operator = Operator::from_str(s).unwrap();
+            Token::Symbol(s) if let Ok(operator) = Operator::from_str(s) => {
                 self.next_token()?;
                 let args = self.parse_sequence(Self::parse_term, true)?;
                 self.make_op(operator, args)
                     .map_err(|err| self.err(err, head_pos))
             }
             Token::Symbol(s)
-                if ParamOperator::from_str(s).is_ok()
-                    && self.config.allow_higher_order_indexed_ops =>
+                if self.config.allow_higher_order_indexed_ops
+                    && let Ok(op) = ParamOperator::from_str(s) =>
             {
-                let op = ParamOperator::from_str(s).unwrap();
                 self.next_token()?;
                 let mut op_args = self.parse_sequence(Self::parse_term, true)?;
                 assert_num_args(&op_args, op.num_op_args()..)
@@ -1759,8 +1751,7 @@ impl<'p, 's> Parser<'p, 's> {
             }
 
             // Sort definition, from `define-sort`
-            other if self.state.sort_defs.contains_key(other) => {
-                let def = &self.state.sort_defs[other];
+            other if let Some(def) = self.state.sort_defs.get(other) => {
                 return if def.params.len() != args.len() {
                     Err(ParserError::WrongNumberOfArgs(
                         def.params.len().into(),
@@ -1776,8 +1767,7 @@ impl<'p, 's> Parser<'p, 's> {
             }
 
             // Datatype sort, from `declare-datatype(s)`
-            other if self.state.datatype_declarations.get(other).is_some() => {
-                let arity = self.state.datatype_declarations.get(other).unwrap();
+            other if let Some(arity) = self.state.datatype_declarations.get(other) => {
                 if *arity == args.len() {
                     Sort::Datatype { name: name.into(), args }
                 } else {
@@ -1786,8 +1776,7 @@ impl<'p, 's> Parser<'p, 's> {
             }
 
             // Sort declaration, from `declare-sort`
-            other if self.state.sort_declarations.contains_key(other) => {
-                let (arity, cached) = &self.state.sort_declarations[other];
+            other if let Some((arity, cached)) = self.state.sort_declarations.get(other) => {
                 if *arity == args.len() {
                     if let Some(cached) = cached {
                         return Ok(cached.clone());
