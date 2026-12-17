@@ -1,7 +1,11 @@
 [package]
 name = "carcara-macros"
-version = "0.1.0"
+version = "1.2.0"
 edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Procedural macros used internally by Carcara. Not meant to be used directly"
+repository = "https://github.com/ufmg-smite/carcara"
 
 [lib]
 proc-macro = true
@@ -11,4 +15,4 @@ proc-macro2 = "1"
 quote = "1"
 syn = { version = "3", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
-toml = "0.9"
+toml = "1.2"
