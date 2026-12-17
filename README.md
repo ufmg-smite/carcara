@@ -5,11 +5,17 @@ A research paper describing Carcara has been [published at TACAS
 2023](https://link.springer.com/chapter/10.1007/978-3-031-30823-9_19).
 
 ## Installation
-To build Carcara, you will need Rust and Cargo 1.95 or newer. Clone this repository and build the
-project by running `cargo build --release`. You may also run `cargo install --path .` to build and
-place the `carcara` binary in Cargo's binary directory (`~/.cargo/bin` by default).
+Carcara is available on [crates.io](https://crates.io/crates/carcara). With Rust and Cargo 1.95 or
+newer, you can install it by running:
+```
+cargo install --locked carcara
+```
+This builds Carcara and places the `carcara` binary in Cargo's binary directory (`~/.cargo/bin` by
+default). A pre-built binary for x86-64 Linux (with glibc 2.28 or newer) is also available on the
+[releases page](https://github.com/ufmg-smite/carcara/releases).
 
-Alternatively, you can install Carcara directly (without cloning this repository) by running:
+To build the latest development version, clone this repository and run `cargo build --release`, or
+`cargo install --path .` to install it. You can also install it without cloning the repository:
 ```
 cargo install --git https://github.com/ufmg-smite/carcara.git
 ```
