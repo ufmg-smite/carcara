@@ -42,7 +42,8 @@ fn ripple_carry_adder(
     let size = x.len();
     let mut carries = vec![carry.unwrap_or_else(|| pool.bool_false())];
 
-    for i in 1..size {
+    // `carries[i]` is the carry into bit `i`, so `carries[size]` is the carry out
+    for i in 1..=size {
         let carry_i = build_term!(
           pool,
             (or
@@ -561,8 +562,15 @@ pub fn sign_extend(RuleArgs { conclusion, pool, .. }: RuleArgs) -> RuleResult {
 fn bitblast_shift_op(pool: &mut Pool, op: Operator, x: &Rc<Term>, y: &Rc<Term>) -> Rc<Term> {
     let size = bitvector_size(pool, x);
 
-    // First, we will need to bitblast a term that corresponds to `(bvult y size)`
-    let size_term = pool.add(Term::new_bv(size, size.try_into().unwrap()));
+    // First, we will need to bitblast a term that corresponds to `(bvult y size)`. Like cvc5, we
+    // bitblast `size` as a constant, so its bits are `true` and `false`
+    let size_bits = (0..size)
+        .map(|i| match size.checked_shr(i as u32) {
+            Some(s) if s & 1 == 1 => pool.bool_true(),
+            _ => pool.bool_false(),
+        })
+        .collect();
+    let size_term = pool.add(Term::Op(Operator::BvBbTerm, size_bits));
     let y_ult_size = bitblast_ult(pool, y, &size_term);
 
     let x = get_term_bits(x, pool);
@@ -610,8 +618,13 @@ fn bitblast_shift_op(pool: &mut Pool, op: Operator, x: &Rc<Term>, y: &Rc<Term>) 
         }
     }
 
+    // Shifting by the width or more gives zero, or the sign bit for `bvashr`
+    let overflow = match op {
+        Operator::BvAShr => sign_bit,
+        _ => pool.bool_false(),
+    };
     for bit in &mut res {
-        *bit = build_term!(pool, (ite {y_ult_size.clone()} {bit.clone()} false));
+        *bit = build_term!(pool, (ite {y_ult_size.clone()} {bit.clone()} {overflow.clone()}));
     }
 
     pool.add(Term::Op(Operator::BvBbTerm, res))
@@ -687,12 +700,12 @@ fn bitblast_udiv_urem_rec(
         .map(|yi| build_term!(pool, (not {yi.clone()})))
         .collect();
 
-    let (_, co1) = ripple_carry_adder(&r1_shift_add, &not_y, Some(pool.bool_true()), pool);
+    let (r1_minus_y, co1) = ripple_carry_adder(&r1_shift_add, &not_y, Some(pool.bool_true()), pool);
     let sign = build_term!(pool, (not { co1 }));
     q1[0] = build_term!(pool, (ite {sign.clone()} {q1[0].clone()} true));
 
-    for bit in &mut r1_shift_add {
-        *bit = build_term!(pool, (ite {sign.clone()} {bit.clone()} true));
+    for (bit, diff) in r1_shift_add.iter_mut().zip(r1_minus_y) {
+        *bit = build_term!(pool, (ite {sign.clone()} {bit.clone()} {diff}));
     }
 
     let (_, co2) = ripple_carry_adder(x, &not_y, Some(pool.bool_true()), pool);
@@ -723,7 +736,11 @@ fn bitblast_udiv_urem(
             .into_iter()
             .map(|yi| build_term!(pool, (= {yi} false)))
             .collect();
-        pool.add(Term::Op(Operator::And, args))
+        if args.len() > 1 {
+            pool.add(Term::Op(Operator::And, args))
+        } else {
+            args[0].clone()
+        }
     };
 
     let quot = quot
