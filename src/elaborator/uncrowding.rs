@@ -186,29 +186,36 @@ fn add_partial_resolution_step<'a>(
     premises: &[ResolutionPremise<'a>],
     final_target: &[Rc<Term>],
 ) -> Result<(Rc<ProofNode>, Vec<Literal<'a>>), ElaborationError> {
-    let mut conclusion = apply_naive_resolution(pool, premises)?;
+    // If the first premise has to be contracted before its first resolution, we only get that
+    // premise, and there is nothing to resolve
+    let (resolution_step, mut conclusion) = if let [premise] = premises {
+        (premise.node.clone(), premise.clause.clone())
+    } else {
+        let conclusion = apply_naive_resolution(pool, premises)?;
 
-    let args: Vec<_> = premises[1..]
-        .iter()
-        .flat_map(|p| {
-            let (literal, polarity) = p.pivot.unwrap();
-            [literal_to_term(pool, literal), pool.bool_constant(polarity)]
-        })
-        .collect();
+        let args: Vec<_> = premises[1..]
+            .iter()
+            .flat_map(|p| {
+                let (literal, polarity) = p.pivot.unwrap();
+                [literal_to_term(pool, literal), pool.bool_constant(polarity)]
+            })
+            .collect();
 
-    let resolution_step = Rc::new(ProofNode::Step(StepNode {
-        id: ids.next_id(),
-        depth,
-        clause: literals_to_clause(pool, &conclusion),
-        rule: "resolution".to_owned(),
-        premises: premises.iter().map(|p| p.node.clone()).collect(),
-        args,
-        previous_step: None,
-    }));
+        let resolution_step = Rc::new(ProofNode::Step(StepNode {
+            id: ids.next_id(),
+            depth,
+            clause: literals_to_clause(pool, &conclusion),
+            rule: "resolution".to_owned(),
+            premises: premises.iter().map(|p| p.node.clone()).collect(),
+            args,
+            previous_step: None,
+        }));
 
-    if resolution_step.clause() == final_target {
-        return Ok((resolution_step, conclusion));
-    }
+        if resolution_step.clause() == final_target {
+            return Ok((resolution_step, conclusion));
+        }
+        (resolution_step, conclusion)
+    };
 
     let original_len = conclusion.len();
     let new_conclusion = {
